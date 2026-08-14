@@ -1,0 +1,15 @@
+# HXMPPT runtime dependencies.
+# The exporters auto-install these via pip when missing; this file documents
+# the exact set for manual installation or venv setup.
+#
+#   pip install -r requirements.txt
+#
+pyyaml>=5.4
+# The local writer uses python-pptx 1.0 APIs (add_chart data-point builders,
+# ColorFormat internals, FreeformBuilder multi-contour). Older releases are
+# NOT supported.
+python-pptx>=1.0.0
+pillow>=9.0
+# Optional: required only for exotic chart types (candlestick/waterfall/
+# heatmap/treemap/sunburst/sankey, mixed combos) and LaTeX formulas.
+matplotlib>=3.5
