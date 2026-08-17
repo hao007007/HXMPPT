@@ -38,6 +38,7 @@ from export_pptx import (  # noqa: E402
     _fit_image,
     _resolve_image_source,
     _sample_svg_path,
+    apply_image_treatment,
     ensure_package,
     find_manifest,
     font_name,
@@ -278,31 +279,73 @@ def _draw_fill(draw: Any, fill: Optional[Dict[str, Any]], theme: Dict[str, Any],
         stops = fill.get("stops") or []
         if not stops:
             return None
-        first = resolve_color(stops[0].get("color"), colors)
-        last = resolve_color(stops[-1].get("color"), colors) if len(stops) > 1 else first
-        if first is None or last is None:
+        resolved = []
+        for index, stop in enumerate(stops):
+            color = resolve_color(stop.get("color"), colors)
+            if color is None:
+                continue
+            position = stop.get("position")
+            if not isinstance(position, (int, float)):
+                position = index / max(1, len(stops) - 1)
+            resolved.append((float(position), color))
+        if not resolved:
             return None
-        x0, y0, x1, y1 = box
-        angle = float(fill.get("angle", 0)) % 360
-        vertical = (45 <= angle < 135) or (225 <= angle < 315)
-        reverse = 135 <= angle < 315
-        if vertical:
-            # vertical gradient (top -> bottom, reversed when coming from below)
-            steps = max(2, int(y1 - y0))
-            for i in range(steps):
-                t = i / (steps - 1)
-                t = 1 - t if reverse else t
-                color = tuple(int(first[j] + (last[j] - first[j]) * t) for j in range(3))
-                draw.line([(x0, y0 + i), (x1, y0 + i)], fill=color)
+        if len(resolved) == 1:
+            draw.rectangle(box, fill=tuple(resolved[0][1]))
+            return tuple(resolved[0][1])
+        if fill.get("gradientType", "linear") == "radial":
+            _draw_radial_gradient_preview(draw, box, resolved)
         else:
-            steps = max(2, int(x1 - x0))
-            for i in range(steps):
-                t = i / (steps - 1)
-                t = 1 - t if reverse else t
-                color = tuple(int(first[j] + (last[j] - first[j]) * t) for j in range(3))
-                draw.line([(x0 + i, y0), (x0 + i, y1)], fill=color)
+            _draw_linear_gradient_preview(draw, box, resolved, float(fill.get("angle", 0)))
         return None
     return None
+
+
+def _gradient_color_at(stops, t: float) -> Tuple[int, int, int]:
+    """Interpolate a multi-stop gradient color at normalized position t."""
+    if t <= stops[0][0]:
+        return tuple(int(c) for c in stops[0][1])
+    if t >= stops[-1][0]:
+        return tuple(int(c) for c in stops[-1][1])
+    for (p0, c0), (p1, c1) in zip(stops, stops[1:]):
+        if p0 <= t <= p1:
+            span = (p1 - p0) or 1.0
+            f = (t - p0) / span
+            return tuple(int(c0[j] + (c1[j] - c0[j]) * f) for j in range(3))
+    return tuple(int(c) for c in stops[-1][1])
+
+
+def _draw_linear_gradient_preview(draw, box, stops, angle: float) -> None:
+    x0, y0, x1, y1 = box
+    angle = angle % 360
+    vertical = (45 <= angle < 135) or (225 <= angle < 315)
+    reverse = 135 <= angle < 315
+    if vertical:
+        steps = max(2, int(y1 - y0))
+        for i in range(steps):
+            t = i / (steps - 1)
+            t = 1 - t if reverse else t
+            draw.line([(x0, y0 + i), (x1, y0 + i)], fill=_gradient_color_at(stops, t))
+    else:
+        steps = max(2, int(x1 - x0))
+        for i in range(steps):
+            t = i / (steps - 1)
+            t = 1 - t if reverse else t
+            draw.line([(x0 + i, y0), (x0 + i, y1)], fill=_gradient_color_at(stops, t))
+
+
+def _draw_radial_gradient_preview(draw, box, stops) -> None:
+    """Approximate a circular radial gradient (center = position 0) with 48
+    concentric ellipses drawn outermost first."""
+    x0, y0, x1, y1 = box
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    rx, ry = max(1.0, (x1 - x0) / 2), max(1.0, (y1 - y0) / 2)
+    steps = 48
+    for i in range(steps, 0, -1):
+        t = i / steps
+        color = _gradient_color_at(stops, t)
+        ex, ey = cx + rx * t, cy + ry * t
+        draw.ellipse((cx - rx * t, cy - ry * t, ex, ey), fill=color)
 
 
 def _draw_rich_text(
@@ -457,6 +500,7 @@ def _render_element(
             image = _crop_image(image, el.get("crop"))
             image = _fit_image(image, (int(bounds[2]), int(bounds[3])), (el.get("fit") or {}).get("mode", "cover"))
             image = _apply_crop_shape(image, el.get("cropShape"))
+            image = apply_image_treatment(image, el.get("treatment"), theme)
             opacity = el.get("opacity")
             if isinstance(opacity, (int, float)) and opacity < 1.0 and opacity >= 0:
                 if image.mode != "RGBA":

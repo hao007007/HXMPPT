@@ -153,6 +153,34 @@ elements:
         )
         self.assertEqual(result["issues"], [])
 
+    def test_decorative_shape_bleed_is_allowed(self):
+        """Glow blobs / arcs sweeping off-canvas (patterns.md technique) with
+        most of their area on-page must not be flagged."""
+        result = self._lint(
+            """pageType: content
+elements:
+  - elementId: blob
+    elementType: shape
+    bounds: [620, -140, 460, 460]
+    shapeName: ellipse
+    fill: {type: gradient, gradientType: radial, stops: [{position: 0, color: "#4F8CFF33"}, {position: 1, color: "#4F8CFF00"}]}
+"""
+        )
+        self.assertEqual(result["issues"], [])
+
+    def test_content_bleeding_off_page_is_warned(self):
+        """Content (non-shape) with a real but partial bleed gets a WARN."""
+        result = self._lint(
+            """pageType: content
+elements:
+  - elementId: t
+    elementType: text
+    bounds: [760, 40, 300, 30]
+    content: {text: 被裁切的文字, fontSize: 14}
+"""
+        )
+        self.assertEqual(result["warnings"], 1)
+
     def test_thin_hairline_not_flagged_as_tiny(self):
         """Decorative hairlines (1px wide) are intentional, not defects."""
         result = self._lint(
@@ -195,6 +223,29 @@ elements:
         self.assertGreaterEqual(result["errors"], 3)
 
     def test_mixed_series_types_is_warning(self):
+        """Mixes OTHER than bar+line degrade to images and are flagged."""
+        result = self._lint(
+            """pageType: content
+elements:
+  - elementId: c1
+    elementType: chart
+    bounds: [48, 140, 400, 280]
+    data:
+      cols: [q, v, w]
+      rows:
+        - [Q1, 10, 3]
+    series:
+      - type: bar
+        encode: {x: q, y: v}
+      - type: area
+        encode: {x: q, y: w}
+"""
+        )
+        joined = " ".join(m[2] for m in self._messages(result))
+        self.assertIn("mixed series types", joined)
+
+    def test_bar_line_combo_not_flagged(self):
+        """bar+line renders natively since v2.8 — no degradation warning."""
         result = self._lint(
             """pageType: content
 elements:
@@ -213,7 +264,7 @@ elements:
 """
         )
         joined = " ".join(m[2] for m in self._messages(result))
-        self.assertIn("mixed series types", joined)
+        self.assertNotIn("mixed series types", joined)
 
     def test_missing_local_image_is_error(self):
         result = self._lint(

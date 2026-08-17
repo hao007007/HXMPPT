@@ -10,7 +10,8 @@ adjustments and custGeom freeform geometry), straight connectors, pictures
 (incl. crop), tables (incl. merged cells), rotation and flip.
 
 Skipped with a warning (listed in the returned summary): charts, groups,
-embedded media, curved/elbow connectors, animations and speaker notes.
+embedded media, curved/elbow connectors and animations (speaker notes are
+imported back into the page's notes field).
 """
 
 from __future__ import annotations
@@ -492,6 +493,13 @@ def convert_pptx(source: Path, output: Path, force: bool = False) -> Dict[str, A
 
     for slide_index, slide in enumerate(prs.slides, start=1):
         page: Dict[str, Any] = {"pageType": "content"}
+        try:
+            if slide.has_notes_slide:
+                notes_text = slide.notes_slide.notes_text_frame.text
+                if notes_text and notes_text.strip():
+                    page["notes"] = notes_text.strip()
+        except Exception:
+            pass
         background = _background_to_pptd(slide)
         if background:
             page["background"] = background

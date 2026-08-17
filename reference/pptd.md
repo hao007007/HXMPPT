@@ -235,6 +235,36 @@ interface Shadow {
 }
 ```
 
+### Glow / SoftEdge
+
+```ts
+interface Glow {
+  color: Color;                // glow color (8-digit hex alpha supported)
+  radius?: number;             // default: 8; glow radius
+}
+
+interface SoftEdge {
+  radius?: number;             // default: 8; feather radius
+}
+```
+
+### Reflection
+
+```ts
+interface Reflection {
+  strength?: number;             // default: 1; constraint: [0, 1]; reflection opacity/length scale
+}
+```
+
+### TextOutline
+
+```ts
+interface TextOutline {
+  color: Color;                // stroke color
+  width?: number;              // default: 1; stroke width
+}
+```
+
 ### ColorStop
 
 ```ts
@@ -378,6 +408,8 @@ pages:
 ### Theme
 
 The theme centrally manages colors, text styles, and table styles. Use `$<key>` in relevant fields to reference the theme:
+
+> **Chart series palette**: when a series has no explicit color, colors are picked in order from `theme.colors` — explicit `chart1..chart8` tokens win; otherwise a theme defining ≥3 of `primary / secondary / accent / seriesAlt / third / fourth / fifth` uses that brand cycle; otherwise the built-in default palette applies.
 
 | Theme type | Referencing field | Example |
 |---|---|---|
@@ -555,10 +587,15 @@ interface TextContent {
   textDirection?: "horizontal" | "vertical";   // default: "horizontal"
   wrap?: boolean;                              // default: true; when false, no wrapping, and the part beyond bounds.width overflows the element boundary; explicitly setting false is recommended for single-line text
   align?: Alignment;                           // default: ["left", "top"]
+  columns?: number;                         // default: 1; text columns, >= 2 flows text into columns
 
   // —— Visual decoration (unset = not applied) ——
   gradient?: GradientFill;                     // text gradient (applied to the text itself)
+  outline?: TextOutline;                      // text stroke outline
   shadow?: Shadow;                             // text shadow
+  glow?: Glow;                              // default: not applied; colored halo around the shape/text
+  softEdge?: SoftEdge;                      // default: not applied; feathered edges
+  reflection?: Reflection;                   // default: not applied; mirror reflection
 }
 ```
 
@@ -655,7 +692,7 @@ interface TextContent {
 | `margin-top` | Spacing before the paragraph |
 | `margin-left` | Left margin |
 | `list-style` | List style shorthand |
-| `list-style-type` | List marker type |
+| `list-style-type` | List marker type (`<ol>`: decimal / lower-alpha / upper-alpha / lower-roman / upper-roman / none) |
 | `list-style-position` | List marker position |
 | `list-style-image` | List marker image |
 
@@ -725,6 +762,9 @@ interface Shape extends ElementBase {
   fill?: Fill;                        // default: not applied
   border?: Border;                    // default: not applied
   shadow?: Shadow;                    // default: not applied
+  glow?: Glow;                              // default: not applied; colored halo around the shape/text
+  softEdge?: SoftEdge;                      // default: not applied; feathered edges
+  reflection?: Reflection;                   // default: not applied; mirror reflection
 }
 ```
 
@@ -799,6 +839,9 @@ interface Line extends ElementBase {
   arrow?: [ArrowType | null, ArrowType | null];  // start arrow, end arrow; default: [null, null] (no arrows at either end)
   border?: Border;                               // default: not applied
   shadow?: Shadow;                               // default: not applied
+  glow?: Glow;                              // default: not applied; colored halo around the shape/text
+  softEdge?: SoftEdge;                      // default: not applied; feathered edges
+  reflection?: Reflection;                   // default: not applied; mirror reflection
 }
 ```
 
@@ -843,6 +886,16 @@ interface Image extends ElementBase {
   crop?: ImageCrop;                  // always applied; see the rendering order with fit/cropShape below
   border?: Border;                   // default: not applied
   shadow?: Shadow;                   // default: not applied
+  glow?: Glow;                              // default: not applied; colored halo around the shape/text
+  softEdge?: SoftEdge;                      // default: not applied; feathered edges
+  reflection?: Reflection;                   // default: not applied; mirror reflection
+  treatment?: ImageTreatment;        // default: not applied; photo treatment preset
+}
+
+interface ImageTreatment {
+  type: "duotone" | "grayscale" | "blur" | "darken";
+  color?: Color;                     // duotone: the brand (dark) color; light end stays white
+  strength?: number;                 // default: 1; constraint: [0, 1]; blend between original and treated
 }
 
 interface ShapeDef {
@@ -902,6 +955,9 @@ interface Icon extends ElementBase {
   fill?: Fill;                       // default: black solid fill
   border?: Border;                   // default: not applied
   shadow?: Shadow;                   // default: not applied
+  glow?: Glow;                              // default: not applied; colored halo around the shape/text
+  softEdge?: SoftEdge;                      // default: not applied; feathered edges
+  reflection?: Reflection;                   // default: not applied; mirror reflection
 }
 ```
 
@@ -946,6 +1002,9 @@ interface Table extends ElementBase {
   style?: string | TableStyleConfig;   // references theme.tableStyles, written as "$key" (e.g. "$default"), or an inline TableStyleConfig object
   fill?: Fill;                         // default: not applied; table-level fill (applied to the whole table, can be overridden by cell fill)
   shadow?: Shadow;                     // default: not applied
+  glow?: Glow;                              // default: not applied; colored halo around the shape/text
+  softEdge?: SoftEdge;                      // default: not applied; feathered edges
+  reflection?: Reflection;                   // default: not applied; mirror reflection
 }
 ```
 
@@ -1068,6 +1127,9 @@ interface Chart extends ElementBase {
   fill?: Fill;                                // default: not applied
   border?: Border;                            // default: not applied
   shadow?: Shadow;                            // default: not applied
+  glow?: Glow;                              // default: not applied; colored halo around the shape/text
+  softEdge?: SoftEdge;                      // default: not applied; feathered edges
+  reflection?: Reflection;                   // default: not applied; mirror reflection
 }
 
 type SeriesConfig =
@@ -1415,6 +1477,17 @@ interface RadarSeries extends LinearSeriesBase {
 > The radar chart's spoke axis lines, spider grid, and value range (min/max) are uniformly configured via the chart top-level [spokeAxis](#spokeaxisconfig), shared by multiple series.
 >
 > **Dimension-column sharing constraint**: all radar series within the same chart must reference the same `category` column (i.e., all polygons share the same set of spoke labels). To display radar charts with different spoke labels, use multiple chart elements. Checker validation: the `encode.category` of all radar series must be identical.
+
+#### trendline (bar / line series field)
+
+```ts
+trendline?: {
+  type: "linear" | "exp" | "log" | "movingAvg" | "power";  // default: "linear"
+  period?: number;                 // movingAvg only; default: 2; >= 2
+}
+```
+
+PowerPoint computes and draws the fitted line on the chart (editable).
 
 #### waterfall
 

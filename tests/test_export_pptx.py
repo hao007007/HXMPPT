@@ -339,7 +339,7 @@ class EndToEndExportTests(unittest.TestCase):
             output = Path(name) / "out.pptx"
             summary = MODULE.export_pptx(fixture, output, transition="fade", embed_fonts=False)
             self.assertEqual(summary["slides"], 1)
-            self.assertEqual(summary["fadeTransitions"], 1)
+            self.assertEqual(summary["transitions"], 1)
             self.assertEqual(summary["transitionPatchedSlides"], 1)
             self.assertTrue(output.is_file())
             self.assertTrue(MODULE.is_pptx(output))
@@ -1042,9 +1042,9 @@ class ChartSmokeTests(unittest.TestCase):
                 output, prs = self._export_chart_deck(yaml_body)
                 self._assert_picture_only(output, prs)
 
-    def test_mixed_bar_line_renders_as_image(self):
-        if not self._mpl_available():
-            self.skipTest("matplotlib is not available")
+    def test_mixed_bar_line_renders_native_combo(self):
+        """bar+line renders as ONE editable chart: c:barChart + c:lineChart
+        groups in the same plotArea (was: matplotlib image fallback)."""
         output, prs = self._export_chart_deck("""
   - elementId: c1
     elementType: chart
@@ -1060,7 +1060,40 @@ class ChartSmokeTests(unittest.TestCase):
       - type: line
         encode: {x: month, y: growth}
 """)
-        self._assert_picture_only(output, prs)
+        self._assert_native_chart(output, "barChart")
+        xml = self._chart_xml(output)
+        self.assertIn("<c:barChart>", xml)
+        self.assertIn("<c:lineChart>", xml)
+        self.assertEqual(xml.count("<c:ser>"), 2)
+
+    def test_combo_secondary_axis_native(self):
+        output, prs = self._export_chart_deck("""
+  - elementId: c1
+    elementType: chart
+    bounds: [50, 40, 400, 260]
+    data:
+      cols: [month, sales, growth]
+      rows:
+        - [Jan, 120, 0.10]
+        - [Feb, 150, 0.25]
+    yAxis:
+      - {title: Sales}
+      - {title: Growth rate, min: 0, max: 1}
+    series:
+      - type: bar
+        encode: {x: month, y: sales}
+      - type: line
+        encode: {x: month, y: growth}
+        yAxisIndex: 1
+""")
+        self._assert_native_chart(output, "barChart")
+        xml = self._chart_xml(output)
+        self.assertIn("<c:lineChart>", xml)
+        # a cloned secondary axis pair: hidden catAx + right-side valAx
+        self.assertEqual(xml.count("<c:catAx>"), 2)
+        self.assertEqual(xml.count("<c:valAx>"), 2)
+        self.assertIn('<c:axPos val="r"/>', xml)
+        self.assertIn('<c:crosses val="max"/>', xml)
 
     def test_mixed_stacked_unstacked_falls_back_to_image(self):
         if not self._mpl_available():
@@ -1276,6 +1309,575 @@ elements:
             # East Asian typeface set on both runs and chart fonts.
             self.assertIn("<a:ea", slide_xml)
             self.assertIn("<c:ea", chart_xml)
+
+
+class ChartPolishTests(unittest.TestCase):
+    def _chart_xml_for(self, page_yaml: str) -> str:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            pages = root / "pages"
+            pages.mkdir()
+            (root / "deck.pptd").write_text(
+                "version: v2\ntitle: t\nsize: [960, 540]\npages:\n  - pages/01.page\n"
+            )
+            (pages / "01.page").write_text(page_yaml)
+            output = root / "out.pptx"
+            MODULE.export_pptx(root, output, transition="fade", embed_fonts=False)
+            with zipfile.ZipFile(output) as archive:
+                chart_names = [
+                    n for n in archive.namelist() if n.startswith("ppt/charts/chart")
+                ]
+                self.assertEqual(len(chart_names), 1)
+                return archive.read(chart_names[0]).decode("utf-8")
+
+    def test_bar_gap_writes_overlap(self):
+        xml = self._chart_xml_for(
+            """pageType: content
+elements:
+  - elementId: c1
+    elementType: chart
+    bounds: [50, 80, 600, 360]
+    barGap: 0.3
+    data:
+      cols: [q, a, b]
+      rows:
+        - [Q1, 10, 20]
+        - [Q2, 14, 18]
+    series:
+      - type: bar
+        encode: {x: q, y: a}
+      - type: bar
+        encode: {x: q, y: b}
+"""
+        )
+        self.assertIn('<c:overlap val="-30"/>', xml)
+
+    def test_single_unstyled_bar_varies_by_category(self):
+        xml = self._chart_xml_for(
+            """pageType: content
+elements:
+  - elementId: c1
+    elementType: chart
+    bounds: [50, 80, 600, 360]
+    data:
+      cols: [q, v]
+      rows:
+        - [Q1, 10]
+        - [Q2, 20]
+        - [Q3, 14]
+    series:
+      - type: bar
+        encode: {x: q, y: v}
+"""
+        )
+        self.assertIn("<c:varyColors/>", xml)  # omitted val defaults to 1
+
+    def test_donut_writes_hole_size(self):
+        xml = self._chart_xml_for(
+            """pageType: content
+elements:
+  - elementId: c1
+    elementType: chart
+    bounds: [50, 80, 500, 360]
+    data:
+      cols: [k, v]
+      rows:
+        - [A, 3]
+        - [B, 4]
+    series:
+      - type: pie
+        encode: {category: k, value: v}
+        innerRadius: 0.55
+"""
+        )
+        self.assertIn('<c:holeSize val="55"/>', xml)
+
+    def test_line_series_trendline_written(self):
+        xml = self._chart_xml_for(
+            """pageType: content
+elements:
+  - elementId: c1
+    elementType: chart
+    bounds: [50, 80, 600, 360]
+    data:
+      cols: [m, v]
+      rows:
+        - [1月, 12]
+        - [2月, 15]
+        - [3月, 14]
+        - [4月, 19]
+    series:
+      - type: line
+        encode: {x: m, y: v}
+        trendline: {type: linear}
+"""
+        )
+        self.assertIn("<c:trendline>", xml)
+        self.assertIn('<c:trendlineType val="linear"/>', xml)
+
+    def test_moving_avg_trendline_period(self):
+        xml = self._chart_xml_for(
+            """pageType: content
+elements:
+  - elementId: c1
+    elementType: chart
+    bounds: [50, 80, 600, 360]
+    data:
+      cols: [m, v]
+      rows:
+        - [1月, 12]
+        - [2月, 15]
+        - [3月, 14]
+        - [4月, 19]
+    series:
+      - type: line
+        encode: {x: m, y: v}
+        trendline: {type: movingAvg, period: 2}
+"""
+        )
+        self.assertIn('<c:trendlineType val="movingAvg"/>', xml)
+        self.assertIn('<c:period val="2"/>', xml)
+
+
+class ReflectionAndPaletteTests(unittest.TestCase):
+    def _export_parts(self, page_yaml: str, theme_yaml: str = "") -> dict:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            pages = root / "pages"
+            pages.mkdir()
+            (root / "deck.pptd").write_text(
+                "version: v2\ntitle: t\nsize: [960, 540]\n"
+                + theme_yaml
+                + "pages:\n  - pages/01.page\n"
+            )
+            (pages / "01.page").write_text(page_yaml)
+            output = root / "out.pptx"
+            MODULE.export_pptx(root, output, transition="fade", embed_fonts=False)
+            with zipfile.ZipFile(output) as archive:
+                return {
+                    n: archive.read(n).decode("utf-8")
+                    for n in archive.namelist()
+                    if n.endswith(".xml")
+                }
+
+    def test_reflection_written_after_shadow(self):
+        parts = self._export_parts(
+            """pageType: content
+elements:
+  - elementId: s
+    elementType: shape
+    bounds: [100, 100, 200, 120]
+    shapeName: rect
+    fill: {type: solid, color: "#00594B"}
+    shadow: {blur: 8, color: "#00000055", offset: [0, 4]}
+    reflection: {strength: 0.8}
+"""
+        )
+        xml = parts["ppt/slides/slide1.xml"]
+        self.assertIn("<a:reflection", xml)
+        self.assertIn('sy="-100000"', xml)
+        self.assertIn("<a:outerShdw", xml)
+        self.assertLess(xml.index("<a:outerShdw"), xml.index("<a:reflection"))
+
+    def test_theme_brand_tokens_drive_chart_series_colors(self):
+        parts = self._export_parts(
+            """pageType: content
+elements:
+  - elementId: c1
+    elementType: chart
+    bounds: [50, 80, 600, 360]
+    data:
+      cols: [q, a, b, c]
+      rows:
+        - [Q1, 10, 20, 12]
+    series:
+      - type: bar
+        encode: {x: q, y: a}
+      - type: bar
+        encode: {x: q, y: b}
+      - type: bar
+        encode: {x: q, y: c}
+""",
+            theme_yaml=(
+                "theme:\n  colors:\n    primary: \"#00594B\"\n"
+                "    secondary: \"#D9C08C\"\n    accent: \"#8C6D3F\"\n"
+                "    seriesAlt: \"#7FA89F\"\n"
+            ),
+        )
+        xml = next(v for k, v in parts.items() if k.startswith("ppt/charts/chart"))
+        for color in ("00594B", "D9C08C", "8C6D3F"):
+            self.assertIn(f'val="{color}"', xml)
+        # the generic default palette must NOT leak in
+        self.assertNotIn('val="4E79A7"', xml)
+
+    def test_explicit_chart_tokens_win(self):
+        parts = self._export_parts(
+            """pageType: content
+elements:
+  - elementId: c1
+    elementType: chart
+    bounds: [50, 80, 600, 360]
+    data:
+      cols: [q, a, b]
+      rows:
+        - [Q1, 10, 20]
+    series:
+      - type: bar
+        encode: {x: q, y: a}
+      - type: bar
+        encode: {x: q, y: b}
+""",
+            theme_yaml=(
+                "theme:\n  colors:\n    primary: \"#00594B\"\n"
+                "    secondary: \"#D9C08C\"\n    accent: \"#8C6D3F\"\n"
+                "    chart1: \"#111111\"\n    chart2: \"#222222\"\n"
+            ),
+        )
+        xml = next(v for k, v in parts.items() if k.startswith("ppt/charts/chart"))
+        self.assertIn('val="111111"', xml)
+        self.assertIn('val="222222"', xml)
+
+
+class ListStyleAndColumnsTests(unittest.TestCase):
+    def _slide_xml(self, text_value: str, extra: str = "") -> str:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            pages = root / "pages"
+            pages.mkdir()
+            (root / "deck.pptd").write_text(
+                "version: v2\ntitle: t\nsize: [960, 540]\npages:\n  - pages/01.page\n"
+            )
+            (pages / "01.page").write_text(
+                f"""pageType: content
+elements:
+  - elementId: t
+    elementType: text
+    bounds: [100, 100, 600, 200]
+    content:
+      text: {text_value}
+      {extra}
+"""
+            )
+            output = root / "out.pptx"
+            MODULE.export_pptx(root, output, transition="fade", embed_fonts=False)
+            with zipfile.ZipFile(output) as archive:
+                return archive.read("ppt/slides/slide1.xml").decode("utf-8")
+
+    def test_ordered_list_alpha_marker(self):
+        xml = self._slide_xml(
+            '"<ol style=\\"list-style-type: lower-alpha\\"><li>第一</li><li>第二</li></ol>"'
+        )
+        self.assertIn('<a:buAutoNum type="alphaLcPeriod"/>', xml)
+
+    def test_ordered_list_roman_marker(self):
+        xml = self._slide_xml(
+            '"<ol style=\\"list-style-type: upper-roman\\"><li>一</li></ol>"'
+        )
+        self.assertIn('<a:buAutoNum type="romanUcPeriod"/>', xml)
+
+    def test_default_ordered_list_arabic(self):
+        xml = self._slide_xml('"<ol><li>一</li></ol>"')
+        self.assertIn('<a:buAutoNum type="arabicPeriod"/>', xml)
+
+    def test_two_column_text_writes_num_col(self):
+        xml = self._slide_xml(
+            '"<p>第一栏内容第一栏内容第一栏内容第一栏内容第一栏内容第一栏内容第一栏内容</p>"',
+            extra="columns: 2",
+        )
+        self.assertIn('numCol="2"', xml)
+
+
+class ImageTreatmentTests(unittest.TestCase):
+    def _treated_image(self, treatment_yaml: str):
+        """Run the shared pipeline on a synthetic gradient image."""
+        from PIL import Image as PILImageModule
+
+        base = PILImageModule.new("RGB", (60, 60))
+        for x in range(60):
+            for y in range(60):
+                base.putpixel((x, y), (int(255 * x / 59), int(255 * y / 59), 128))
+        theme = {"colors": {"primary": "#00594B"}}
+        return MODULE.apply_image_treatment(
+            base, __import__("yaml").safe_load(treatment_yaml), theme
+        )
+
+    def test_duotone_pulls_pixels_toward_brand_color(self):
+        treated = self._treated_image("{type: duotone, color: '#00594B'}")
+        # the dark corner (0,0,128) maps into the brand-green tone ramp:
+        # red stays low and the green channel overtakes blue (0,89,75 bias)
+        r, g, b = treated.getpixel((0, 0))
+        self.assertLessEqual(r, 60)
+        self.assertGreater(g, b)
+
+    def test_grayscale_neutralizes_color(self):
+        treated = self._treated_image("{type: grayscale}")
+        for x, y in ((0, 0), (59, 59), (30, 30)):
+            r, g, b = treated.getpixel((x, y))
+            self.assertTrue(abs(r - g) <= 2 and abs(g - b) <= 2)
+
+    def test_blur_smooths(self):
+        treated = self._treated_image("{type: blur, strength: 0.8}")
+        # adjacent pixels become near-identical after a strong blur
+        p1 = treated.getpixel((0, 0))
+        p2 = treated.getpixel((3, 0))
+        self.assertTrue(all(abs(a - b) <= 12 for a, b in zip(p1, p2)))
+
+    def test_darken_reduces_brightness(self):
+        treated = self._treated_image("{type: darken, strength: 0.9}")
+        r, g, b = treated.getpixel((59, 0))
+        self.assertLess(r, 150)
+
+    def test_unknown_treatment_returns_original(self):
+        from PIL import Image as PILImageModule
+
+        base = PILImageModule.new("RGB", (10, 10), (10, 20, 30))
+        out = MODULE.apply_image_treatment(base, {"type": "sepia"}, {})
+        self.assertEqual(out.getpixel((0, 0)), (10, 20, 30))
+
+
+class TextEffectsTests(unittest.TestCase):
+    def _export_text(self, extra_yaml: str) -> str:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            pages = root / "pages"
+            pages.mkdir()
+            (root / "deck.pptd").write_text(
+                "version: v2\ntitle: t\nsize: [960, 540]\npages:\n  - pages/01.page\n"
+            )
+            (pages / "01.page").write_text(
+                f"""pageType: content
+elements:
+  - elementId: t
+    elementType: text
+    bounds: [100, 100, 600, 80]
+    content:
+      text: 大标题
+      fontSize: 40
+      color: "#FFFFFF"
+      {extra_yaml}
+"""
+            )
+            output = root / "out.pptx"
+            MODULE.export_pptx(root, output, transition="fade", embed_fonts=False)
+            with zipfile.ZipFile(output) as archive:
+                return archive.read("ppt/slides/slide1.xml").decode("utf-8")
+
+    def _rpr_of_first_run(self, slide_xml: str) -> str:
+        start = slide_xml.index("<a:rPr")
+        end = slide_xml.index("</a:rPr>", start)
+        return slide_xml[start:end]
+
+    def test_text_gradient_writes_gradfill_in_rpr(self):
+        slide_xml = self._export_text(
+            'gradient: {stops: [{position: 0, color: "#D9C08C"}, {position: 1, color: "#00594B"}], angle: 90}'
+        )
+        rpr = self._rpr_of_first_run(slide_xml)
+        self.assertIn("<a:gradFill>", rpr)
+        self.assertNotIn("<a:solidFill>", rpr)
+        self.assertIn('val="D9C08C"', rpr)
+
+    def test_text_outline_writes_ln_before_fill(self):
+        slide_xml = self._export_text('outline: {color: "#00594B", width: 1.5}')
+        rpr = self._rpr_of_first_run(slide_xml)
+        self.assertIn('<a:ln w="19050">', rpr)
+        self.assertLess(rpr.index("<a:ln"), rpr.index("<a:solidFill"))
+
+    def test_text_shadow_writes_effectlst(self):
+        slide_xml = self._export_text(
+            'shadow: {blur: 6, color: "#000000AA", offset: [0, 2]}'
+        )
+        rpr = self._rpr_of_first_run(slide_xml)
+        self.assertIn("<a:effectLst>", rpr)
+        self.assertIn("<a:outerShdw", rpr)
+        self.assertIn('val="000000"', rpr)
+
+    def test_text_glow_and_gradient_coexist_in_order(self):
+        slide_xml = self._export_text(
+            'gradient: {stops: [{position: 0, color: "#FFFFFF"}, {position: 1, color: "#D9C08C"}]}\n'
+            '      glow: {color: "#D9C08C", radius: 6}'
+        )
+        rpr = self._rpr_of_first_run(slide_xml)
+        self.assertLess(rpr.index("<a:gradFill>"), rpr.index("<a:effectLst>"))
+        self.assertIn("<a:glow", rpr)
+        self.assertLess(rpr.index("<a:effectLst>"), rpr.index("<a:latin"))
+
+
+class TransitionVarietyTests(unittest.TestCase):
+    def test_push_transition_written(self):
+        source = (
+            b'<?xml version="1.0" encoding="UTF-8"?>'
+            b'<p:sld xmlns:p="urn:test"><p:cSld/><p:clrMapOvr/></p:sld>'
+        )
+        result = MODULE.replace_transition(source, "push").decode("utf-8")
+        self.assertIn('<p:push dir="l"/>', result)
+        MODULE.validate_transition_order(result.encode("utf-8"), "push")
+
+    def test_wheel_transition_validated(self):
+        source = (
+            b'<?xml version="1.0" encoding="UTF-8"?>'
+            b'<p:sld xmlns:p="urn:test"><p:cSld/><p:clrMapOvr/></p:sld>'
+        )
+        result = MODULE.replace_transition(source, "wheel").decode("utf-8")
+        self.assertIn('<p:wheel spokes="4"/>', result)
+        self.assertTrue(MODULE.has_direct_fade_transition(result.encode(), "wheel"))
+        self.assertFalse(MODULE.has_direct_fade_transition(result.encode(), "fade"))
+
+    def test_random_bar_maps_to_random_bar_element(self):
+        source = (
+            b'<?xml version="1.0" encoding="UTF-8"?>'
+            b'<p:sld xmlns:p="urn:test"><p:cSld/><p:clrMapOvr/></p:sld>'
+        )
+        result = MODULE.replace_transition(source, "random-bar").decode("utf-8")
+        self.assertIn("<p:randomBar", result)
+
+    def test_unknown_transition_rejected(self):
+        source = (
+            b'<?xml version="1.0" encoding="UTF-8"?>'
+            b'<p:sld xmlns:p="urn:test"><p:cSld/><p:clrMapOvr/></p:sld>'
+        )
+        with self.assertRaises(MODULE.ExportError):
+            MODULE.replace_transition(source, "morph")
+
+
+class SpeakerNotesTests(unittest.TestCase):
+    def test_page_notes_exported_to_notes_slide(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            pages = root / "pages"
+            pages.mkdir()
+            (root / "deck.pptd").write_text(
+                "version: v2\ntitle: t\nsize: [960, 540]\npages:\n  - pages/01.page\n"
+            )
+            (pages / "01.page").write_text(
+                """pageType: content
+notes: 本页讲透铺市率与动销的关系，控制在 3 分钟内。
+elements:
+  - elementId: t1
+    elementType: text
+    bounds: [48, 40, 500, 40]
+    content: {text: 标题, fontSize: 28}
+"""
+            )
+            output = root / "out.pptx"
+            MODULE.export_pptx(root, output, transition="fade", embed_fonts=False)
+            with zipfile.ZipFile(output) as archive:
+                names = archive.namelist()
+                notes_parts = [n for n in names if n.startswith("ppt/notesSlides/notesSlide")]
+                self.assertTrue(notes_parts)
+                notes_xml = archive.read(notes_parts[0]).decode("utf-8")
+            self.assertIn("本页讲透铺市率与动销的关系", notes_xml)
+
+
+class ShapeEffectsTests(unittest.TestCase):
+    def _export_shape(self, extra_yaml: str) -> str:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            pages = root / "pages"
+            pages.mkdir()
+            (root / "deck.pptd").write_text(
+                "version: v2\ntitle: t\nsize: [960, 540]\npages:\n  - pages/01.page\n"
+            )
+            (pages / "01.page").write_text(
+                f"""pageType: content
+elements:
+  - elementId: s
+    elementType: shape
+    bounds: [100, 100, 200, 120]
+    shapeName: roundRect
+    fill: {{type: solid, color: "#FFFFFF"}}
+    {extra_yaml}
+"""
+            )
+            output = root / "out.pptx"
+            MODULE.export_pptx(root, output, transition="fade", embed_fonts=False)
+            with zipfile.ZipFile(output) as archive:
+                return archive.read("ppt/slides/slide1.xml").decode("utf-8")
+
+    def test_glow_writes_effect(self):
+        slide_xml = self._export_shape('glow: {color: "#2563EB66", radius: 10}')
+        self.assertIn('<a:glow rad="127000"', slide_xml)
+        self.assertIn('val="2563EB"', slide_xml)
+        self.assertIn('<a:alpha val="40000"/>', slide_xml)
+
+    def test_soft_edge_writes_effect(self):
+        slide_xml = self._export_shape('softEdge: {radius: 6}')
+        self.assertIn('<a:softEdge rad="76200"/>', slide_xml)
+
+    def test_effect_children_in_schema_order(self):
+        slide_xml = self._export_shape(
+            'glow: {color: "#FF0000", radius: 5}\n'
+            '    shadow: {blur: 8, color: "#00000055", offset: [0, 4]}\n'
+            '    softEdge: {radius: 4}'
+        )
+        glow_i = slide_xml.index("<a:glow")
+        shdw_i = slide_xml.index("<a:outerShdw")
+        soft_i = slide_xml.index("<a:softEdge")
+        self.assertLess(glow_i, shdw_i)
+        self.assertLess(shdw_i, soft_i)
+
+    def test_effectlst_comes_after_line(self):
+        slide_xml = self._export_shape(
+            'border: {style: solid, width: 1, color: "#CCCCCC"}\n'
+            '    shadow: {blur: 8, color: "#000000", offset: [0, 4]}'
+        )
+        ln_i = slide_xml.index("<a:ln")
+        eff_i = slide_xml.index("<a:effectLst")
+        self.assertLess(ln_i, eff_i)
+
+
+class GradientUpgradeTests(unittest.TestCase):
+    def _export_shape(self, fill_yaml: str) -> str:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            pages = root / "pages"
+            pages.mkdir()
+            (root / "deck.pptd").write_text(
+                "version: v2\ntitle: t\nsize: [960, 540]\npages:\n  - pages/01.page\n"
+            )
+            (pages / "01.page").write_text(
+                f"""pageType: content
+elements:
+  - elementId: g
+    elementType: shape
+    bounds: [100, 100, 300, 200]
+    shapeName: rect
+    fill: {fill_yaml}
+"""
+            )
+            output = root / "out.pptx"
+            MODULE.export_pptx(root, output, transition="fade", embed_fonts=False)
+            with zipfile.ZipFile(output) as archive:
+                return archive.read("ppt/slides/slide1.xml").decode("utf-8")
+
+    def test_three_stop_gradient_writes_all_stops(self):
+        slide_xml = self._export_shape(
+            '{type: gradient, gradientType: linear, angle: 90, stops: '
+            '[{position: 0, color: "#00594B"}, {position: 0.5, color: "#D9C08C"}, '
+            '{position: 1, color: "#F7F3EA"}]}'
+        )
+        self.assertEqual(slide_xml.count("<a:gs "), 3)
+        self.assertIn('<a:gs pos="0"', slide_xml)
+        self.assertIn('<a:gs pos="50000"', slide_xml)
+        self.assertIn('<a:gs pos="100000"', slide_xml)
+        self.assertIn('val="00594B"', slide_xml)
+        self.assertIn('val="D9C08C"', slide_xml)
+        self.assertIn('<a:lin ang="5400000"', slide_xml)
+
+    def test_radial_gradient_writes_circle_path(self):
+        slide_xml = self._export_shape(
+            '{type: gradient, gradientType: radial, stops: '
+            '[{position: 0, color: "#FFFFFF"}, {position: 1, color: "#00594B"}]}'
+        )
+        self.assertIn('<a:path path="circle">', slide_xml)
+        self.assertIn("<a:fillRect", slide_xml)
+        self.assertNotIn("<a:lin", slide_xml)
+
+    def test_stop_alpha_written(self):
+        slide_xml = self._export_shape(
+            '{type: gradient, stops: '
+            '[{position: 0, color: "#00000080"}, {position: 1, color: "#FFFFFF"}]}'
+        )
+        self.assertIn('<a:alpha val="50196"/>', slide_xml)
 
 
 class LineBreakRenderTests(unittest.TestCase):

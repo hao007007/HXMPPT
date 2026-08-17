@@ -40,7 +40,33 @@ from export_pptx import (
     resolve_color_rgba,
 )
 
+from pptx.oxml.ns import qn as chart_qn  # noqa: E402
+
 NATIVE_TYPES = ("bar", "line", "area", "scatter", "bubble", "pie", "radar")
+
+# Theme-driven chart series palette: explicit `chart1..chartN` theme tokens
+# win; otherwise a deck defining ≥3 brand tokens (primary/secondary/accent/
+# seriesAlt...) uses them as the cycle; else the default Tableau 10. This is
+# what makes charts match each design system instead of generic AI colors.
+_BRAND_TOKEN_ORDER = ("primary", "secondary", "accent", "seriesAlt", "third", "fourth", "fifth")
+
+
+def _default_series_color(theme: Dict[str, Any], idx: int) -> str:
+    palette = _series_palette(theme)
+    return palette[idx % len(palette)]
+
+
+def _series_palette(theme: Dict[str, Any]) -> List[str]:
+    colors = theme.get("colors") if isinstance(theme, dict) else None
+    if not isinstance(colors, dict):
+        return DEFAULT_SERIES_COLORS
+    explicit = [colors[f"chart{i}"] for i in range(1, 9) if colors.get(f"chart{i}")]
+    if explicit:
+        return explicit
+    brand = [colors[k] for k in _BRAND_TOKEN_ORDER if colors.get(k)]
+    if len(brand) >= 3:
+        return brand
+    return DEFAULT_SERIES_COLORS
 
 # Tableau 10 palette — high contrast, prints well, no "AI default" look.
 DEFAULT_SERIES_COLORS = [
@@ -157,13 +183,21 @@ def render_chart(
             # unstacked series together) degrade to the image fallback.
             log(f"warning: native chart render failed ({exc}); using image fallback")
             _render_image_chart(slide, el, specs, theme, bounds)
+    elif types == ["bar", "line"]:
+        # bar+line is the workhorse business combo — render it as ONE native
+        # editable chart via XML surgery (line series moved into a c:lineChart
+        # group; yAxisIndex: 1 gets a secondary value axis). Any structural
+        # failure falls back to the matplotlib image like every other combo.
+        try:
+            _native_combo(slide, el, specs, theme, bounds)
+        except ExportError as exc:
+            log(f"warning: native combo render failed ({exc}); using image fallback")
+            _render_image_chart(slide, el, specs, theme, bounds)
     else:
         _render_image_chart(slide, el, specs, theme, bounds)
 
 
 _IGNORED_CHART_FIELDS = (
-    "barGap",
-    "categoryGap",
     "spokeAxis",
     "axisLine",
     "levels",
@@ -172,8 +206,6 @@ _IGNORED_CHART_FIELDS = (
     "dataFilter",
     "nodeAlign",
     "startAngle",
-    "xAxisIndex",
-    "yAxisIndex",
 )
 
 
@@ -464,7 +496,7 @@ def _apply_series_fill(series: Any, color_value: Any, theme: Dict[str, Any]) -> 
 
 
 def _apply_series_line(series: Any, spec: Dict[str, Any], theme: Dict[str, Any]) -> None:
-    default = DEFAULT_SERIES_COLORS[0]
+    default = _default_series_color(theme, 0)
     line_value = spec.get("lineColor", default)
     if isinstance(line_value, dict):
         line_value = default
@@ -502,6 +534,46 @@ def _render_native(
         _native_xy(slide, el, specs, theme, bounds, rows, col_index, "bubble")
         return
     _native_category(slide, el, specs, theme, bounds, rows, col_index, chart_kind)
+
+
+def _apply_series_trendline(series: Any, spec: Dict[str, Any]) -> None:
+    """Series-level `trendline: {type, period?}` -> c:trendline XML.
+
+    PowerPoint computes the fitted line itself; the XML only names the type
+    (linear / exp / log / movingAvg / power, optional period for movingAvg).
+    """
+    trendline = spec.get("trendline")
+    if not isinstance(trendline, dict):
+        return
+    kind = str(trendline.get("type", "linear"))
+    aliases = {"movingaverage": "movingAvg", "moving-avg": "movingAvg",
+               "exponential": "exp", "logarithmic": "log"}
+    kind = aliases.get(kind.lower(), kind)
+    if kind not in ("linear", "exp", "log", "movingAvg", "power"):
+        log(f"warning: unknown trendline type '{trendline.get('type')}' ignored")
+        return
+    try:
+        from lxml import etree
+
+        ser = series._element
+        trend_el = etree.Element(chart_qn("c:trendline"))
+        ttype = etree.SubElement(trend_el, chart_qn("c:trendlineType"))
+        ttype.set("val", kind)
+        if kind == "movingAvg":
+            period = max(2, int(float(trendline.get("period", 2) or 2)))
+            period_el = etree.SubElement(trend_el, chart_qn("c:period"))
+            period_el.set("val", str(period))
+        anchor = None
+        for tag in ("c:errBars", "c:cat", "c:val", "c:smooth"):
+            anchor = ser.find(chart_qn(tag))
+            if anchor is not None:
+                break
+        if anchor is not None:
+            anchor.addprevious(trend_el)
+        else:
+            ser.append(trend_el)
+    except Exception as exc:
+        log(f"warning: trendline not applied: {exc}")
 
 
 def _native_category(
@@ -607,10 +679,15 @@ def _native_category(
     _apply_native_axes(chart, el, theme)
     _apply_native_labels(chart, el, specs, theme)
 
+    single_unstyled_bar = (
+        chart_kind == "bar" and len(specs) == 1 and not specs[0].get("fill")
+    )
     for idx, (spec, series) in enumerate(zip(specs, chart.series)):
-        default_color = DEFAULT_SERIES_COLORS[idx % len(DEFAULT_SERIES_COLORS)]
+        default_color = _default_series_color(theme, idx)
         if chart_kind == "bar":
-            _apply_series_fill(series, spec.get("fill") or default_color, theme)
+            if not single_unstyled_bar:
+                _apply_series_fill(series, spec.get("fill") or default_color, theme)
+            _apply_series_trendline(series, spec)
         elif chart_kind == "area":
             area_color = spec.get("areaColor") or spec.get("lineColor") or default_color
             _apply_series_fill(series, area_color, theme)
@@ -620,6 +697,7 @@ def _native_category(
             spec_line = dict(spec)
             spec_line["lineColor"] = line_color
             _apply_series_line(series, spec_line, theme)
+            _apply_series_trendline(series, spec)
             if spec.get("smooth"):
                 try:
                     series.smooth = True
@@ -635,10 +713,22 @@ def _native_category(
                     pass
     if chart_kind == "bar":
         try:
-            bar_width = el.get("barWidth")
             plot = chart.plots[0]
-            if bar_width:
+            if single_unstyled_bar:
+                # one unstyled series: let PowerPoint color each bar differently
+                plot.vary_by_categories = True
+            bar_width = el.get("barWidth")
+            category_gap = el.get("categoryGap")
+            if bar_width is not None:
                 plot.gap_width = int(round((1.0 - float(bar_width)) * 500))
+            elif category_gap is not None:
+                cg = max(0.0, min(0.95, float(category_gap)))
+                plot.gap_width = int(round(cg / max(0.05, 1.0 - cg) * 100))
+            bar_gap = el.get("barGap")
+            # ECharts barGap (0..1, gap between same-category bars) maps to
+            # PowerPoint overlap (negative = gap); stacked bars must stay at 100.
+            if bar_gap is not None and not stacked:
+                plot.overlap = int(round(max(-100.0, min(100.0, -float(bar_gap) * 100))))
         except Exception:
             pass
 
@@ -698,7 +788,7 @@ def _native_xy(
     _apply_native_axes(chart, el, theme)
     _apply_native_labels(chart, el, specs, theme)
     for idx, (spec, series) in enumerate(zip(specs, chart.series)):
-        default_color = DEFAULT_SERIES_COLORS[idx % len(DEFAULT_SERIES_COLORS)]
+        default_color = _default_series_color(theme, idx)
         _apply_series_fill(series, spec.get("fill") or default_color, theme)
         marker = spec.get("marker")
         if isinstance(marker, dict) and marker.get("size"):
@@ -732,6 +822,17 @@ def _native_pie(
     chart_type = XL_CHART_TYPE.DOUGHNUT if inner_radius > 0 else XL_CHART_TYPE.PIE
     graphic_frame = _add_chart_frame(slide, chart_type, chart_data, bounds)
     chart = graphic_frame.chart
+    if inner_radius > 0:
+        try:
+            from lxml import etree
+
+            hole = chart._chartSpace.find(".//" + chart_qn("c:holeSize"))
+            if hole is None:
+                dough = chart._chartSpace.find(".//" + chart_qn("c:doughnutChart"))
+                hole = etree.SubElement(dough, chart_qn("c:holeSize"))
+            hole.set("val", str(int(round(inner_radius * 100))))
+        except Exception as exc:
+            log(f"warning: donut holeSize not applied: {exc}")
     _apply_chart_frame_fill(chart, el, theme)
     _apply_chart_common(chart, el, theme, default_legend=True)
     _apply_native_labels(chart, el, [spec], theme)
@@ -747,12 +848,189 @@ def _native_pie(
                 _apply_color_alpha(point.format.fill.fore_color, resolved[1])
     else:
         resolved = resolve_color_rgba(
-            fill_value or DEFAULT_SERIES_COLORS[0], theme.get("colors") or {}
+            fill_value or _default_series_color(theme, 0), theme.get("colors") or {}
         )
         if resolved:
             series.format.fill.solid()
             series.format.fill.fore_color.rgb = resolved[0]
             _apply_color_alpha(series.format.fill.fore_color, resolved[1])
+
+
+def _fresh_axid() -> str:
+    import uuid
+
+    return str(uuid.uuid4().int % 900_000_000 + 100_000_000)
+
+
+def _axis_dict_config(el: Dict[str, Any], key: str) -> Optional[Dict[str, Any]]:
+    """First dict of an axis config that the spec allows as a list."""
+    value = el.get(key)
+    if isinstance(value, list):
+        value = value[0] if value else None
+    return value if isinstance(value, dict) else None
+
+
+def _native_combo(
+    slide: Any,
+    el: Dict[str, Any],
+    specs: List[Dict[str, Any]],
+    theme: Dict[str, Any],
+    bounds: List[float],
+) -> None:
+    """bar + line combo as ONE native editable chart via XML surgery.
+
+    python-pptx cannot create combo charts, so all series are first rendered
+    as a clustered column chart; the line series' c:ser elements are then
+    moved into a new c:lineChart group inside the same plotArea. Series with
+    ``yAxisIndex: 1`` get a secondary value axis (right side) via a cloned
+    axis pair. Raises ExportError on any structural surprise so the caller
+    can fall back to the matplotlib image.
+    """
+    import copy
+    from lxml import etree
+
+    first_encode = specs[0].get("encode") or {}
+    x_name = first_encode.get("x")
+    if not x_name:
+        raise ExportError("combo chart needs a shared category (x) column")
+    for idx, spec in enumerate(specs):
+        spec_x = (spec.get("encode") or {}).get("x")
+        if spec_x not in (None, x_name):
+            raise ExportError("combo chart series must share one x column")
+        if spec.get("stack"):
+            raise ExportError("stacked combo charts are not renderable natively")
+        if spec.get("type") == "bar" and int(spec.get("yAxisIndex") or 0) == 1:
+            raise ExportError("secondary axis is only supported on line series")
+    y_axis_cfg = el.get("yAxis")
+    secondary_cfg = None
+    if isinstance(y_axis_cfg, list) and len(y_axis_cfg) > 1 and isinstance(y_axis_cfg[1], dict):
+        secondary_cfg = y_axis_cfg[1]
+
+    _data, rows, col_index = _chart_frame(el)
+    categories = [
+        str(v) if v is not None else "" for v in _col_values(rows, col_index, x_name)
+    ]
+    chart_data = CategoryChartData()
+    chart_data.categories = categories
+    for idx, spec in enumerate(specs):
+        y_name = (spec.get("encode") or {}).get("y")
+        if not y_name:
+            raise ExportError(f"series {idx + 1} is missing encode y")
+        values = [_to_number(v, y_name) for v in _col_values(rows, col_index, y_name)]
+        chart_data.add_series(str(spec.get("name") or y_name), values)
+
+    graphic_frame = _add_chart_frame(
+        slide, XL_CHART_TYPE.COLUMN_CLUSTERED, chart_data, bounds
+    )
+    chart = graphic_frame.chart
+
+    # Style series BEFORE the surgery (python-pptx series accessors are built
+    # from the original single-group layout).
+    for idx, (spec, series) in enumerate(zip(specs, chart.series)):
+        default_color = _default_series_color(theme, idx)
+        if spec.get("type") == "bar":
+            _apply_series_fill(series, spec.get("fill") or default_color, theme)
+            _apply_series_trendline(series, spec)
+        else:
+            spec_line = dict(spec)
+            spec_line["lineColor"] = spec.get("lineColor") or default_color
+            _apply_series_line(series, spec_line, theme)
+            _apply_series_trendline(series, spec)
+
+    axis_el = dict(el)
+    axis_el["xAxis"] = _axis_dict_config(el, "xAxis")
+    axis_el["yAxis"] = _axis_dict_config(el, "yAxis")
+    _apply_chart_frame_fill(chart, el, theme)
+    _apply_chart_common(chart, el, theme, default_legend=True)
+    _apply_native_axes(chart, axis_el, theme)
+    _apply_native_labels(chart, el, specs, theme)
+
+    plot_area = chart._chartSpace.find(".//" + chart_qn("c:plotArea"))
+    bar_chart = plot_area.find(chart_qn("c:barChart"))
+    if bar_chart is None:
+        raise ExportError("combo surgery failed: no barChart group")
+    primary_ax_ids = [e.get("val") for e in bar_chart.findall(chart_qn("c:axId"))]
+    if len(primary_ax_ids) < 2:
+        raise ExportError("combo surgery failed: missing primary axis ids")
+
+    # -- secondary axis pair (hidden category axis + right-side value axis) --
+    line_axes = list(primary_ax_ids)
+    any_line_secondary = any(
+        spec.get("type") == "line" and int(spec.get("yAxisIndex") or 0) == 1
+        for spec in specs
+    )
+    mixed_lines = (
+        any(spec.get("type") == "line" and int(spec.get("yAxisIndex") or 0) == 1 for spec in specs)
+        and any(spec.get("type") == "line" and int(spec.get("yAxisIndex") or 0) == 0 for spec in specs)
+    )
+    if mixed_lines:
+        log("warning: combo line series mix primary/secondary axes; all moved to secondary")
+    if any_line_secondary:
+        cat_ax = plot_area.find(chart_qn("c:catAx"))
+        val_ax = plot_area.find(chart_qn("c:valAx"))
+        if cat_ax is None or val_ax is None:
+            raise ExportError("combo surgery failed: missing axes to clone")
+        new_cat_id, new_val_id = _fresh_axid(), _fresh_axid()
+        cat2 = copy.deepcopy(cat_ax)
+        val2 = copy.deepcopy(val_ax)
+        cat2.find(chart_qn("c:axId")).set("val", new_cat_id)
+        cat2.find(chart_qn("c:crossAx")).set("val", new_val_id)
+        cat2.find(chart_qn("c:delete")).set("val", "1")
+        val2.find(chart_qn("c:axId")).set("val", new_val_id)
+        val2.find(chart_qn("c:crossAx")).set("val", new_cat_id)
+        val2.find(chart_qn("c:axPos")).set("val", "r")
+        val2.find(chart_qn("c:crosses")).set("val", "max")
+        for grid in val2.findall(chart_qn("c:majorGridlines")):
+            val2.remove(grid)
+        if secondary_cfg:
+            scaling = val2.find(chart_qn("c:scaling"))
+            if scaling is not None:
+                if secondary_cfg.get("max") is not None:
+                    etree.SubElement(scaling, chart_qn("c:max")).set(
+                        "val", str(float(secondary_cfg["max"]))
+                    )
+                if secondary_cfg.get("min") is not None:
+                    etree.SubElement(scaling, chart_qn("c:min")).set(
+                        "val", str(float(secondary_cfg["min"]))
+                    )
+        plot_area.append(cat2)
+        plot_area.append(val2)
+        line_axes = [new_cat_id, new_val_id]
+
+    # -- move line series into a c:lineChart group --
+    line_chart = etree.Element(chart_qn("c:lineChart"))
+    etree.SubElement(line_chart, chart_qn("c:grouping")).set("val", "standard")
+    etree.SubElement(line_chart, chart_qn("c:varyColors")).set("val", "0")
+    ser_elements = bar_chart.findall(chart_qn("c:ser"))
+    moved_any = False
+    for idx, spec in enumerate(specs):
+        if spec.get("type") != "line":
+            continue
+        ser = ser_elements[idx]
+        bar_chart.remove(ser)
+        line_chart.append(ser)
+        smooth = ser.find(chart_qn("c:smooth"))
+        if smooth is None:
+            etree.SubElement(ser, chart_qn("c:smooth")).set(
+                "val", "1" if spec.get("smooth") else "0"
+            )
+        moved_any = True
+    if not moved_any:
+        raise ExportError("combo surgery failed: no line series found")
+    markers = any(isinstance(s.get("marker"), dict) for s in specs if s.get("type") == "line")
+    etree.SubElement(line_chart, chart_qn("c:marker")).set("val", "1" if markers else "0")
+    for ax_id in line_axes:
+        etree.SubElement(line_chart, chart_qn("c:axId")).set("val", ax_id)
+    bar_chart.addnext(line_chart)
+
+    # bar gap/overlap tuning on the (first) bar plot
+    try:
+        plot = chart.plots[0]
+        bar_gap = el.get("barGap")
+        if bar_gap is not None:
+            plot.overlap = int(round(max(-100.0, min(100.0, -float(bar_gap) * 100))))
+    except Exception:
+        pass
 
 
 def _native_radar(
@@ -787,7 +1065,7 @@ def _native_radar(
     _apply_chart_common(chart, el, theme, default_legend=True)
     _apply_native_labels(chart, el, specs, theme)
     for idx, (spec, series) in enumerate(zip(specs, chart.series)):
-        default_color = DEFAULT_SERIES_COLORS[idx % len(DEFAULT_SERIES_COLORS)]
+        default_color = _default_series_color(theme, idx)
         line_color = spec.get("lineColor") or default_color
         spec_line = dict(spec)
         spec_line["lineColor"] = line_color
@@ -924,7 +1202,7 @@ def _mpl_mixed_cartesian(
     for idx, spec in enumerate(specs):
         kind = spec.get("type")
         encode = spec.get("encode") or {}
-        default = DEFAULT_SERIES_COLORS[idx % len(DEFAULT_SERIES_COLORS)]
+        default = _default_series_color(theme, idx)
         if kind == "bar":
             y_name = encode.get("y")
             values = [_to_number(v, y_name) for v in _col_values(rows, col_index, y_name)]
@@ -1049,7 +1327,7 @@ def _mpl_candlestick(
         encode = spec.get("encode") or {}
         y_name = encode.get("y")
         values = [_to_number(v, y_name) for v in _col_values(rows, col_index, y_name)]
-        default = DEFAULT_SERIES_COLORS[idx % len(DEFAULT_SERIES_COLORS)]
+        default = _default_series_color(theme, idx)
         if spec.get("type") == "line":
             axes.plot(
                 range(len(categories)),
@@ -1413,18 +1691,18 @@ def _mpl_treemap(
                 return _mpl_resolve(
                     level_colors[depth],
                     theme,
-                    DEFAULT_SERIES_COLORS[root_index % len(DEFAULT_SERIES_COLORS)],
+                    _default_series_color(theme, root_index),
                 )
             base = _mpl_resolve(
                 level_colors[-1],
                 theme,
-                DEFAULT_SERIES_COLORS[root_index % len(DEFAULT_SERIES_COLORS)],
+                _default_series_color(theme, root_index),
             )
         else:
             base = _mpl_resolve(
                 fill,
                 theme,
-                DEFAULT_SERIES_COLORS[root_index % len(DEFAULT_SERIES_COLORS)],
+                _default_series_color(theme, root_index),
             )
         if depth > 0:
             base = _shift_lightness(base, -10 * depth)
@@ -1481,7 +1759,7 @@ def _mpl_sunburst(
     roots = _build_tree(categories, values, parents)
     fill = spec.get("fill")
     fill_list = fill if isinstance(fill, list) else [fill]
-    fill_list = [f for f in fill_list if f is not None] or DEFAULT_SERIES_COLORS
+    fill_list = [f for f in fill_list if f is not None] or _series_palette(theme)
     max_depth = 0
 
     def _measure(node: Dict[str, Any], depth: int) -> None:
@@ -1510,7 +1788,7 @@ def _mpl_sunburst(
             color = _mpl_resolve(
                 fill_list[root_index % len(fill_list)],
                 theme,
-                DEFAULT_SERIES_COLORS[root_index % len(DEFAULT_SERIES_COLORS)],
+                _default_series_color(theme, root_index),
             )
             if depth > 0:
                 color = _shift_lightness(color, -8 * depth)
@@ -1612,13 +1890,13 @@ def _mpl_sankey(
     fill_map: Dict[str, str] = {}
     for idx, node in enumerate(node_order):
         if isinstance(fill, dict):
-            color_value = fill.get(node) or DEFAULT_SERIES_COLORS[idx % len(DEFAULT_SERIES_COLORS)]
+            color_value = fill.get(node) or _default_series_color(theme, idx)
         elif isinstance(fill, list):
-            color_value = fill[idx % len(fill)] if fill else DEFAULT_SERIES_COLORS[idx % len(DEFAULT_SERIES_COLORS)]
+            color_value = fill[idx % len(fill)] if fill else _default_series_color(theme, idx)
         else:
             color_value = fill
         fill_map[node] = _mpl_resolve(
-            color_value, theme, DEFAULT_SERIES_COLORS[idx % len(DEFAULT_SERIES_COLORS)]
+            color_value, theme, _default_series_color(theme, idx)
         )
     # Stack ribbons inside each node column: track how much of the column
     # height is already consumed by earlier edges (outgoing and incoming

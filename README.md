@@ -16,7 +16,11 @@ Export runs 100% locally through python-pptx — **no Node.js, no browser, no Ki
 | Capability | Status |
 |---|---|
 | **Font policy** | ✅ **locked to 微软雅黑 (Microsoft YaHei)** — every run/cell/chart/icon is forced to it at export time; hierarchy comes from size/weight/color/spacing |
-| Text (rich text `<p>/<span>/<strong>/…`, lists, hyperlinks, paragraph margins, text highlight, letter spacing, vertical direction) | ✅ native |
+| Text (rich text, ordered-list marker styles, multi-column, text gradient/outline/shadow/glow) | ✅ native |
+| Gradients (multi-stop + radial, on shapes and text) | ✅ native |
+| Shape effects: shadow, glow, softEdge, reflection | ✅ native |
+| Photo treatments: duotone / grayscale / blur / darken | ✅ native (shared PIL pipeline) |
+| Speaker notes export + import | ✅ native |
 | 8-digit hex alpha (`#RRGGBBAA`) + element opacity on fills / lines / text / images / gradients | ✅ native |
 | Shadows (`blur` / `color` / `offset` → `outerShdw`) | ✅ native |
 | Shapes (177 built-ins + `custom` SVG paths with Bézier/arc sampling, multi-contour hollows) | ✅ native |
@@ -29,7 +33,7 @@ Export runs 100% locally through python-pptx — **no Node.js, no browser, no Ki
 | Charts — candlestick / waterfall / heatmap / treemap / sunburst / sankey / mixed combos | ✅ image fallback (matplotlib) |
 | LaTeX: a text element holding exactly one `\(...\)` formula | ✅ mathtext image |
 | PPTX → PPTD import (text/shapes/pictures/tables/connectors; charts/groups skipped with warnings) | ✅ best effort |
-| Slide-level fade transition injection + OOXML order validation | ✅ |
+| Slide transitions: fade (default) + 19 more (push/wipe/cover/split/zoom/…) with OOXML order validation | ✅ |
 | Font embedding, element animations | ❌ documented limitations |
 
 ## Installation
@@ -75,7 +79,8 @@ python3 scripts/data_to_chart.py /path/to/data.csv
 python3 scripts/import_pptx.py /path/to/deck.pptx --output /path/to/project
 
 # Options
-#   export_pptx.py:  --transition fade|none  --embed-fonts/--no-embed-fonts  --force
+#   export_pptx.py:  --transition fade|push|wipe|cover|split|dissolve|zoom|...|none
+#                    --embed-fonts/--no-embed-fonts  --force
 #   export_images.py: --scale 1.5  --force
 #   import_pptx.py:  --force
 ```
@@ -92,6 +97,7 @@ python3 -m unittest discover -s tests -p 'test_*.py'
 SKILL.md                     agent workflow: requirements → design → QA → export
 reference/pptd.md            the PPTD DSL specification (authoritative)
 reference/layout.md          default 960×540 layout geometry (margins/grids/sizes)
+reference/patterns.md         parameterized decoration pattern library + page recipes
 reference/icons.md           bundled vector icon catalog (500+ names, by category)
 reference/slides_categories.md, *.md   design guides per scenario
 reference/design_system/     45 preset design systems (see its README index); default house style: 蒙牛风 (mengniu-green-gold-training)

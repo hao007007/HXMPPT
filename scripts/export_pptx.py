@@ -38,9 +38,42 @@ SKILL_DIR = Path(__file__).resolve().parent.parent
 PPTX_CONTENT_TYPE = (
     "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
 )
-FADE_TRANSITION_XML = (
-    '<p:transition spd="fast" advClick="1"><p:fade/></p:transition>'
-)
+# Base-namespace slide transitions (ST_Transition* children of p:transition).
+# `none` is handled separately (removes the transition element). Defaults are
+# chosen to look intentional: pushes/slides enter from the left, wipes go
+# left-to-right, splits open outward.
+TRANSITIONS: Dict[str, str] = {
+    "fade": '<p:transition spd="fast" advClick="1"><p:fade/></p:transition>',
+    "blinds": '<p:transition spd="fast" advClick="1"><p:blinds dir="horz"/></p:transition>',
+    "checker": '<p:transition spd="fast" advClick="1"><p:checker dir="horz"/></p:transition>',
+    "circle": '<p:transition spd="fast" advClick="1"><p:circle/></p:transition>',
+    "comb": '<p:transition spd="fast" advClick="1"><p:comb dir="horz"/></p:transition>',
+    "cover": '<p:transition spd="fast" advClick="1"><p:cover dir="l"/></p:transition>',
+    "cut": '<p:transition spd="fast" advClick="1"><p:cut/></p:transition>',
+    "diamond": '<p:transition spd="fast" advClick="1"><p:diamond/></p:transition>',
+    "dissolve": '<p:transition spd="fast" advClick="1"><p:dissolve/></p:transition>',
+    "newsflash": '<p:transition spd="fast" advClick="1"><p:newsflash/></p:transition>',
+    "plus": '<p:transition spd="fast" advClick="1"><p:plus/></p:transition>',
+    "pull": '<p:transition spd="fast" advClick="1"><p:pull dir="l"/></p:transition>',
+    "push": '<p:transition spd="fast" advClick="1"><p:push dir="l"/></p:transition>',
+    "random-bar": '<p:transition spd="fast" advClick="1"><p:randomBar dir="horz"/></p:transition>',
+    "split": '<p:transition spd="fast" advClick="1"><p:split orient="horz" dir="out"/></p:transition>',
+    "strips": '<p:transition spd="fast" advClick="1"><p:strips dir="ld"/></p:transition>',
+    "wedge": '<p:transition spd="fast" advClick="1"><p:wedge/></p:transition>',
+    "wheel": '<p:transition spd="fast" advClick="1"><p:wheel spokes="4"/></p:transition>',
+    "wipe": '<p:transition spd="fast" advClick="1"><p:wipe dir="r"/></p:transition>',
+    "zoom": '<p:transition spd="fast" advClick="1"><p:zoom dir="in"/></p:transition>',
+}
+FADE_TRANSITION_XML = TRANSITIONS["fade"]
+
+# transition name -> expected p:transition child local tag (for validation)
+_TRANSITION_TAG = {
+    "fade": "fade", "blinds": "blinds", "checker": "checker", "circle": "circle",
+    "comb": "comb", "cover": "cover", "cut": "cut", "diamond": "diamond",
+    "dissolve": "dissolve", "newsflash": "newsflash", "plus": "plus", "pull": "pull",
+    "push": "push", "random-bar": "randomBar", "split": "split", "strips": "strips",
+    "wedge": "wedge", "wheel": "wheel", "wipe": "wipe", "zoom": "zoom",
+}
 
 
 class ExportError(RuntimeError):
@@ -349,6 +382,11 @@ TEXT_STYLE_KEYS = (
     "lineHeightPx",
     "letterSpacing",
     "marginTop",
+    "gradient",
+    "shadow",
+    "glow",
+    "softEdge",
+    "outline",
 )
 
 
@@ -493,6 +531,49 @@ def apply_solid_fill(
     _apply_color_alpha(shape.fill.fore_color, alpha)
 
 
+def _write_gradient_xml(
+    grad: Any,
+    stops: List[Tuple[float, Any, Optional[float]]],
+    gradient_type: str,
+    angle: float,
+) -> None:
+    """Write gsLst color stops + direction element (a:lin or circular a:path).
+
+    ``stops`` are (position 0..1, RGBColor, alpha) tuples; positions are
+    written as 1000ths of a percent per DrawingML. python-pptx only creates a
+    2-stop linear gradient, so extra stops and the radial path element are
+    grafted on with raw XML following the same pattern as apply_shadow.
+    """
+    from lxml import etree
+
+    gs_lst = grad.find(qn("a:gsLst"))
+    if gs_lst is None:
+        gs_lst = etree.SubElement(grad, qn("a:gsLst"))
+    for gs in list(gs_lst):
+        gs_lst.remove(gs)
+    for position, color, alpha in stops:
+        gs = etree.SubElement(gs_lst, qn("a:gs"))
+        gs.set("pos", str(int(round(position * 100000))))
+        srgb = etree.SubElement(gs, qn("a:srgbClr"))
+        srgb.set("val", "%02X%02X%02X" % (int(color[0]), int(color[1]), int(color[2])))
+        if alpha is not None:
+            alpha_el = etree.SubElement(srgb, qn("a:alpha"))
+            alpha_el.set("val", str(int(round(alpha * 100000))))
+    for tag in ("a:lin", "a:path"):
+        for existing in grad.findall(qn(tag)):
+            grad.remove(existing)
+    if gradient_type == "radial":
+        path = etree.SubElement(grad, qn("a:path"))
+        path.set("path", "circle")
+        fill_rect = etree.SubElement(path, qn("a:fillRect"))
+        for side in ("l", "t", "r", "b"):
+            fill_rect.set(side, "50000")
+    else:
+        lin = etree.SubElement(grad, qn("a:lin"))
+        lin.set("ang", str(int(round((angle % 360) * 60000))))
+        lin.set("scaled", "1")
+
+
 def apply_fill(shape: Any, fill: Optional[Dict[str, Any]], theme: Dict[str, Any]) -> None:
     if not isinstance(fill, dict):
         return
@@ -507,34 +588,29 @@ def apply_fill(shape: Any, fill: Optional[Dict[str, Any]], theme: Dict[str, Any]
         if not stops:
             apply_solid_fill(shape, RGBColor(0, 0, 0))
             return
-        if len(stops) > 2:
-            log("warning: gradient with more than 2 stops approximated (first/last kept)")
-        if fill.get("gradientType", "linear") != "linear":
-            log("warning: radial gradient approximated as linear")
-        first_resolved = resolve_color_rgba(stops[0].get("color"), colors)
-        first = first_resolved[0] if first_resolved else RGBColor(0, 0, 0)
-        last_resolved = (
-            resolve_color_rgba(stops[-1].get("color"), colors)
-            if len(stops) > 1
-            else first_resolved
-        )
-        last = last_resolved[0] if last_resolved else first
+        resolved_stops: List[Tuple[float, Any, Optional[float]]] = []
+        for index, stop in enumerate(stops):
+            resolved = resolve_color_rgba(stop.get("color"), colors)
+            color = resolved[0] if resolved else RGBColor(0, 0, 0)
+            alpha = resolved[1] if resolved else None
+            position = stop.get("position")
+            if not isinstance(position, (int, float)):
+                position = index / max(1, len(stops) - 1)
+            resolved_stops.append((max(0.0, min(1.0, float(position))), color, alpha))
+        if len(resolved_stops) == 1:
+            resolved_stops.append((1.0, resolved_stops[0][1], resolved_stops[0][2]))
         try:
             shape.fill.gradient()
-            if fill.get("gradientType", "linear") == "linear":
-                shape.fill.gradient_angle = float(fill.get("angle", 0))
-            gradient_stops = shape.fill.gradient_stops
-            gradient_stops[0].color.rgb = first
-            _apply_color_alpha(
-                gradient_stops[0].color, first_resolved[1] if first_resolved else None
+            grad = shape._element.spPr.find(qn("a:gradFill"))
+            if grad is None:
+                raise RuntimeError("gradFill element not created")
+            _write_gradient_xml(
+                grad, resolved_stops, fill.get("gradientType", "linear"),
+                float(fill.get("angle", 0)),
             )
-            gradient_stops[1].color.rgb = last
-            _apply_color_alpha(
-                gradient_stops[1].color, last_resolved[1] if last_resolved else None
-            )
-        except Exception:
-            log("warning: gradient fill approximated as solid (python-pptx limitation)")
-            apply_solid_fill(shape, first, first_resolved[1] if first_resolved else None)
+        except Exception as exc:
+            log(f"warning: gradient fill approximated as solid ({exc})")
+            apply_solid_fill(shape, resolved_stops[0][1], resolved_stops[0][2])
     elif kind == "image":
         log("warning: image fill on a shape is not rendered locally; use an image element")
 
@@ -559,49 +635,110 @@ def apply_line(
 
 
 def apply_shadow(shape: Any, shadow: Any, theme: Dict[str, Any]) -> None:
-    """Apply a PPTD Shadow (blur / color / offset) as an outerShdw effect."""
+    """Backward-compatible wrapper: shadow-only effects."""
     if not isinstance(shadow, dict):
+        return
+    apply_effects(shape, {"shadow": shadow}, theme)
+
+
+def _write_glow(glow_el: Any, resolved: Any, glow: Dict[str, Any]) -> None:
+    from lxml import etree
+
+    color = resolved[0] if resolved else RGBColor(0, 0, 0)
+    glow_el.set("rad", str(int(float(glow.get("radius", 8) or 8) * 12700)))
+    srgb = etree.SubElement(glow_el, qn("a:srgbClr"))
+    srgb.set("val", str(color))
+    if resolved and resolved[1] is not None:
+        alpha_el = etree.SubElement(srgb, qn("a:alpha"))
+        alpha_el.set("val", str(int(round(max(0.0, min(1.0, resolved[1])) * 100000))))
+
+
+def _write_outer_shdw(outer: Any, resolved: Any, shadow: Dict[str, Any]) -> None:
+    from lxml import etree
+
+    color = resolved[0] if resolved else RGBColor(0, 0, 0)
+    blur = float(shadow.get("blur", 0) or 0)
+    offset = shadow.get("offset")
+    dx, dy = 0.0, 0.0
+    if isinstance(offset, (list, tuple)) and offset:
+        dx = float(offset[0] or 0)
+        if len(offset) > 1:
+            dy = float(offset[1] or 0)
+    dist = math.hypot(dx, dy)
+    direction = int(math.degrees(math.atan2(dy, dx)) * 60000) if dist else 0
+    outer.set("blurRad", str(int(blur * 12700)))
+    outer.set("dist", str(int(dist * 12700)))
+    outer.set("dir", str(direction))
+    outer.set("rotWithShape", "0")
+    srgb = etree.SubElement(outer, qn("a:srgbClr"))
+    srgb.set("val", str(color))
+    if resolved and resolved[1] is not None:
+        alpha_el = etree.SubElement(srgb, qn("a:alpha"))
+        alpha_el.set("val", str(int(round(max(0.0, min(1.0, resolved[1])) * 100000))))
+
+
+def apply_effects(shape: Any, el: Dict[str, Any], theme: Dict[str, Any]) -> None:
+    """Apply PPTD element effects (shadow / glow / softEdge) as one effectLst.
+
+    Children are written in CT_EffectList schema order — glow before
+    outerShdw before softEdge — and the effectLst is appended at the end of
+    spPr, i.e. after any a:ln element, where the shape-properties sequence
+    requires it (the old placement before a:ln violated the schema).
+    """
+    shadow = el.get("shadow")
+    glow = el.get("glow")
+    soft = el.get("softEdge")
+    reflection = el.get("reflection")
+    if not any(
+        isinstance(v, dict)
+        for v in (shadow, glow, soft, reflection)
+    ):
         return
     try:
         shape.shadow.inherit = False
         from lxml import etree
 
         colors = theme.get("colors") or {}
-        resolved = resolve_color_rgba(shadow.get("color"), colors)
-        color = resolved[0] if resolved else RGBColor(0, 0, 0)
-        blur = float(shadow.get("blur", 0) or 0)
-        offset = shadow.get("offset")
-        dx, dy = 0.0, 0.0
-        if isinstance(offset, (list, tuple)) and offset:
-            dx = float(offset[0] or 0)
-            if len(offset) > 1:
-                dy = float(offset[1] or 0)
-        dist = math.hypot(dx, dy)
-        direction = int(math.degrees(math.atan2(dy, dx)) * 60000) if dist else 0
         sp_pr = shape._element.spPr
         effect_lst = sp_pr.find(qn("a:effectLst"))
         if effect_lst is None:
             effect_lst = etree.SubElement(sp_pr, qn("a:effectLst"))
-            ln = sp_pr.find(qn("a:ln"))
-            if ln is not None:
-                sp_pr.remove(effect_lst)
-                ln.addprevious(effect_lst)
-        for existing in effect_lst.findall(qn("a:outerShdw")):
+        for existing in list(effect_lst):
             effect_lst.remove(existing)
-        outer = etree.SubElement(effect_lst, qn("a:outerShdw"))
-        outer.set("blurRad", str(int(blur * 12700)))
-        outer.set("dist", str(int(dist * 12700)))
-        outer.set("dir", str(direction))
-        outer.set("rotWithShape", "0")
-        srgb = etree.SubElement(outer, qn("a:srgbClr"))
-        srgb.set("val", str(color))
-        if resolved and resolved[1] is not None:
-            alpha_el = etree.SubElement(srgb, qn("a:alpha"))
-            alpha_el.set(
-                "val", str(int(round(max(0.0, min(1.0, resolved[1])) * 100000)))
-            )
+
+        if isinstance(glow, dict):
+            resolved = resolve_color_rgba(glow.get("color"), colors)
+            glow_el = etree.SubElement(effect_lst, qn("a:glow"))
+            _write_glow(glow_el, resolved, glow)
+        if isinstance(shadow, dict):
+            resolved = resolve_color_rgba(shadow.get("color"), colors)
+            outer = etree.SubElement(effect_lst, qn("a:outerShdw"))
+            _write_outer_shdw(outer, resolved, shadow)
+        if isinstance(reflection, dict):
+            # A restrained mirror: ~15% alpha fading out over the top third.
+            # strength (0..1) scales the reflection alpha.
+            try:
+                strength = max(0.0, min(1.0, float(reflection.get("strength", 1))))
+            except (TypeError, ValueError):
+                strength = 1.0
+            alpha = int(round((0.06 + 0.18 * strength) * 100000))
+            ref = etree.SubElement(effect_lst, qn("a:reflection"))
+            ref.set("blurRad", "0")
+            ref.set("stAng", "0")
+            ref.set("endAng", "0")
+            ref.set("stPos", "0")
+            ref.set("endPos", str(int(round(0.20 + 0.15 * strength, 2) * 100000)))
+            ref.set("dist", "0")
+            ref.set("fadeDir", "5400000")
+            ref.set("sy", "-100000")
+            ref.set("al", str(alpha))
+            ref.set("blPos", "0")
+            ref.set("blAl", "0")
+        if isinstance(soft, dict):
+            soft_el = etree.SubElement(effect_lst, qn("a:softEdge"))
+            soft_el.set("rad", str(int(float(soft.get("radius", 8) or 8) * 12700)))
     except Exception as exc:
-        log(f"warning: shadow not applied: {exc}")
+        log(f"warning: shape effects not applied: {exc}")
 
 
 # ---------------------------------------------------------------------------
@@ -689,12 +826,15 @@ class RichTextParser:
         elif tag == "li":
             self._flush_paragraph()
             pattrs = self._paragraph_attrs(style)
-            pattrs["list"] = self._list_stack[-1] if self._list_stack else None
+            entry = self._list_stack[-1] if self._list_stack else None
+            pattrs["list"] = entry[0] if entry else None
+            if entry and entry[1]:
+                pattrs["listStyleType"] = entry[1]
             self._start_paragraph(pattrs)
         elif tag == "ul":
-            self._list_stack.append("ul")
+            self._list_stack.append(("ul", style.get("list-style-type")))
         elif tag == "ol":
-            self._list_stack.append("ol")
+            self._list_stack.append(("ol", style.get("list-style-type")))
         elif tag == "span":
             inline = {}
             if style.get("color"):
@@ -837,6 +977,112 @@ def _to_pt(value: Any) -> Any:
     return Pt(float(value))
 
 
+_RPR_TAIL_TAGS = (
+    "a:effectLst", "a:effectDag", "a:highlight", "a:uLnTx", "a:uLn",
+    "a:uFillTx", "a:uFill", "a:latin", "a:ea", "a:cs", "a:sym",
+    "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst",
+)
+
+
+def _insert_before_rpr_tail(rPr: Any, element: Any) -> None:
+    """Insert an rPr child before the post-fill tail (effectLst/highlight/latin...)."""
+    for tag in _RPR_TAIL_TAGS:
+        anchor = rPr.find(qn(tag))
+        if anchor is not None:
+            anchor.addprevious(element)
+            return
+    rPr.append(element)
+
+
+def _apply_run_visual_effects(
+    run: Any, props: Dict[str, Any], theme: Dict[str, Any]
+) -> None:
+    """Text gradient / outline / shadow / glow / softEdge on a run's rPr.
+
+    Child order follows CT_TextCharacterProperties: a:ln first, then the
+    fill group (solidFill replaced by gradFill for gradients), then
+    effectLst, all before the latin/ea typefaces.
+    """
+    gradient = props.get("gradient")
+    outline = props.get("outline")
+    shadow = props.get("shadow")
+    glow = props.get("glow")
+    soft = props.get("softEdge")
+    if not any(isinstance(v, dict) for v in (gradient, outline, shadow, glow, soft)):
+        return
+    try:
+        from lxml import etree
+
+        colors = theme.get("colors") or {}
+        rPr = run._r.get_or_add_rPr()
+
+        if isinstance(outline, dict):
+            for existing in rPr.findall(qn("a:ln")):
+                rPr.remove(existing)
+            ln = etree.Element(qn("a:ln"))
+            ln.set("w", str(int(float(outline.get("width", 1) or 1) * 12700)))
+            resolved = resolve_color_rgba(outline.get("color"), colors)
+            color = resolved[0] if resolved else RGBColor(0, 0, 0)
+            fill = etree.SubElement(ln, qn("a:solidFill"))
+            srgb = etree.SubElement(fill, qn("a:srgbClr"))
+            srgb.set("val", str(color))
+            if resolved and resolved[1] is not None:
+                alpha_el = etree.SubElement(srgb, qn("a:alpha"))
+                alpha_el.set(
+                    "val", str(int(round(max(0.0, min(1.0, resolved[1])) * 100000)))
+                )
+            rPr.insert(0, ln)
+
+        if isinstance(gradient, dict):
+            stops = gradient.get("stops") or []
+            resolved_stops: List[Tuple[float, Any, Optional[float]]] = []
+            for index, stop in enumerate(stops):
+                resolved = resolve_color_rgba(stop.get("color"), colors)
+                color = resolved[0] if resolved else RGBColor(0, 0, 0)
+                alpha = resolved[1] if resolved else None
+                position = stop.get("position")
+                if not isinstance(position, (int, float)):
+                    position = index / max(1, len(stops) - 1)
+                resolved_stops.append(
+                    (max(0.0, min(1.0, float(position))), color, alpha)
+                )
+            if resolved_stops:
+                if len(resolved_stops) == 1:
+                    resolved_stops.append(
+                        (1.0, resolved_stops[0][1], resolved_stops[0][2])
+                    )
+                for tag in ("a:solidFill", "a:noFill", "a:gradFill", "a:pattFill",
+                            "a:blipFill", "a:grpFill"):
+                    for existing in rPr.findall(qn(tag)):
+                        rPr.remove(existing)
+                grad = etree.Element(qn("a:gradFill"))
+                _insert_before_rpr_tail(rPr, grad)
+                _write_gradient_xml(
+                    grad, resolved_stops,
+                    gradient.get("gradientType", "linear"),
+                    float(gradient.get("angle", 0)),
+                )
+
+        if any(isinstance(v, dict) for v in (shadow, glow, soft)):
+            for existing in rPr.findall(qn("a:effectLst")):
+                rPr.remove(existing)
+            effect_lst = etree.Element(qn("a:effectLst"))
+            if isinstance(glow, dict):
+                resolved = resolve_color_rgba(glow.get("color"), colors)
+                glow_el = etree.SubElement(effect_lst, qn("a:glow"))
+                _write_glow(glow_el, resolved, glow)
+            if isinstance(shadow, dict):
+                resolved = resolve_color_rgba(shadow.get("color"), colors)
+                outer = etree.SubElement(effect_lst, qn("a:outerShdw"))
+                _write_outer_shdw(outer, resolved, shadow)
+            if isinstance(soft, dict):
+                soft_el = etree.SubElement(effect_lst, qn("a:softEdge"))
+                soft_el.set("rad", str(int(float(soft.get("radius", 8) or 8) * 12700)))
+            _insert_before_rpr_tail(rPr, effect_lst)
+    except Exception as exc:
+        log(f"warning: text effects not applied: {exc}")
+
+
 def _set_run_font(
     run: Any, props: Dict[str, Any], theme: Dict[str, Any], opacity: float = 1.0
 ) -> None:
@@ -856,6 +1102,7 @@ def _set_run_font(
         font.underline = True
     if props.get("fontSize"):
         font.size = _to_pt(props["fontSize"])
+    _apply_run_visual_effects(run, props, theme)
     # Locked font: always write the Latin AND East Asian typeface so both
     # scripts render in 微软雅黑 on the viewer's machine.
     name = font_name(props.get("fontFamily"))
@@ -933,7 +1180,19 @@ def _set_run_highlight(rpr: Any, resolved: Tuple[RGBColor, Optional[float]]) -> 
         log(f"warning: text highlight not applied: {exc}")
 
 
-def _set_bullet(paragraph: Any, kind: Optional[str]) -> None:
+_ORDERED_LIST_TYPES = {
+    "decimal": "arabicPeriod",
+    "decimal-leading-zero": "arabicParenR",
+    "lower-alpha": "alphaLcPeriod",
+    "upper-alpha": "alphaUcPeriod",
+    "lower-roman": "romanLcPeriod",
+    "upper-roman": "romanUcPeriod",
+    "lower-latin": "alphaLcPeriod",
+    "upper-latin": "alphaUcPeriod",
+}
+
+
+def _set_bullet(paragraph: Any, kind: Optional[str], list_style: Optional[str] = None) -> None:
     if kind not in ("ul", "ol"):
         return
     try:
@@ -943,9 +1202,12 @@ def _set_bullet(paragraph: Any, kind: Optional[str]) -> None:
         for tag in (f"{{{A_NS}}}buChar", f"{{{A_NS}}}buAutoNum", f"{{{A_NS}}}buNone"):
             for el in pPr.findall(tag):
                 pPr.remove(el)
-        if kind == "ol":
+        marker = (list_style or "").strip() if isinstance(list_style, str) else ""
+        if marker == "none":
+            etree.SubElement(pPr, f"{{{A_NS}}}buNone")
+        elif kind == "ol":
             bu = etree.SubElement(pPr, f"{{{A_NS}}}buAutoNum")
-            bu.set("type", "arabicPeriod")
+            bu.set("type", _ORDERED_LIST_TYPES.get(marker.lower(), "arabicPeriod"))
         else:
             bu = etree.SubElement(pPr, f"{{{A_NS}}}buChar")
             bu.set("char", "\u2022")
@@ -991,8 +1253,14 @@ def render_text_frame(
                 body_pr.set("vert", "eaVert")
         except Exception:
             pass
-    if content.get("gradient") or content.get("shadow"):
-        log("warning: text gradient/shadow are not rendered by the local writer")
+    columns = content.get("columns")
+    if isinstance(columns, (int, float)) and int(columns) >= 2:
+        try:
+            body_pr = text_frame._txBody.find(qn("a:bodyPr"))
+            if body_pr is not None:
+                body_pr.set("numCol", str(int(columns)))
+        except Exception:
+            pass
 
     paragraphs = RichTextParser().parse(content.get("text", ""))
     for index, para in enumerate(paragraphs):
@@ -1008,7 +1276,7 @@ def render_text_frame(
             paragraph.space_before = Pt(float(attrs["marginTop"]))
         if attrs.get("marginLeft") is not None or attrs.get("marginRight") is not None:
             _set_paragraph_margins(paragraph, attrs.get("marginLeft"), attrs.get("marginRight"))
-        _set_bullet(paragraph, attrs.get("list"))
+        _set_bullet(paragraph, attrs.get("list"), attrs.get("listStyleType"))
 
         for run_data in para.get("runs") or [{"text": ""}]:
             if run_data["text"] == "\x0b":
@@ -1207,7 +1475,7 @@ def render_shape_element(
             log("warning: image fill on a shape needs a project root; using solid fill")
         apply_fill(shape, fill, theme)
     apply_line(shape, el.get("border"), theme)
-    apply_shadow(shape, el.get("shadow"), theme)
+    apply_effects(shape, el, theme)
     _apply_element_opacity(shape, el.get("opacity"))
 
 
@@ -1630,7 +1898,7 @@ def render_line_element(
         connector = slide.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, *start, *end)
         apply_line(connector, border, theme)
         _apply_arrows(connector, el.get("arrow"))
-        apply_shadow(connector, el.get("shadow"), theme)
+        apply_effects(connector, el, theme)
         _apply_element_opacity(connector, el.get("opacity"))
         return
 
@@ -1661,7 +1929,7 @@ def render_line_element(
         except Exception:
             pass
     _apply_arrows(shape, el.get("arrow"))
-    apply_shadow(shape, el.get("shadow"), theme)
+    apply_effects(shape, el, theme)
     _apply_element_opacity(shape, el.get("opacity"))
 
 
@@ -1795,6 +2063,56 @@ def _apply_crop_shape(image: Any, crop_shape: Optional[Dict[str, Any]]) -> Any:
     return rgba
 
 
+def apply_image_treatment(image: Any, treatment: Any, theme: Dict[str, Any]) -> Any:
+    """Photo treatment presets: duotone / grayscale / blur / darken.
+
+    Runs on the fitted image with PIL — the QA preview shares this pipeline,
+    so previews and exported PPTX show the same treatment. ``strength`` is a
+    [0,1] blend between the original and the fully treated image.
+    """
+    if not isinstance(treatment, dict):
+        return image
+    kind = treatment.get("type")
+    if kind not in ("duotone", "grayscale", "blur", "darken"):
+        if kind:
+            log(f"warning: unknown image treatment '{kind}' ignored")
+        return image
+    try:
+        strength = max(0.0, min(1.0, float(treatment.get("strength", 1))))
+    except (TypeError, ValueError):
+        strength = 1.0
+    try:
+        from PIL import ImageEnhance, ImageFilter, ImageOps
+
+        had_alpha = image.mode == "RGBA"
+        alpha = image.getchannel("A") if had_alpha else None
+        rgb = image.convert("RGB")
+        if kind == "grayscale":
+            treated = ImageOps.grayscale(rgb).convert("RGB")
+        elif kind == "duotone":
+            colors = theme.get("colors") or {}
+            resolved = resolve_color_rgba(treatment.get("color"), colors)
+            duotone_color = str(resolved[0]) if resolved else "00594B"
+            gray = ImageOps.grayscale(rgb)
+            treated = ImageOps.colorize(gray, black=f"#{duotone_color}", white="#FFFFFF")
+        elif kind == "blur":
+            treated = rgb.filter(ImageFilter.GaussianBlur(radius=1 + 11 * strength))
+            strength = 1.0  # strength already scales the blur radius
+        else:  # darken
+            treated = ImageEnhance.Brightness(rgb).enhance(max(0.2, 1.0 - 0.65 * strength))
+            strength = 1.0  # strength already scales the darkening
+        if strength < 1.0:
+            treated = PILImage.blend(rgb, treated, strength)
+        if alpha is not None:
+            out = treated.convert("RGBA")
+            out.putalpha(alpha)
+            return out
+        return treated
+    except Exception as exc:
+        log(f"warning: image treatment '{kind}' failed: {exc}")
+        return image
+
+
 def render_image_element(
     slide: Any, el: Dict[str, Any], theme: Dict[str, Any], root: Path
 ) -> None:
@@ -1810,6 +2128,7 @@ def render_image_element(
         image = _crop_image(image, el.get("crop"))
         image = _fit_image(image, box, (el.get("fit") or {}).get("mode", "cover"))
         image = _apply_crop_shape(image, el.get("cropShape"))
+        image = apply_image_treatment(image, el.get("treatment"), theme)
         # Element-level opacity: multiply into the alpha channel.
         opacity = el.get("opacity")
         if isinstance(opacity, (int, float)) and opacity < 1.0 and opacity >= 0:
@@ -1839,7 +2158,7 @@ def render_image_element(
     _set_transform(picture, bounds, el.get("rotation", 0), el.get("flip"))
     if el.get("border"):
         apply_line(picture, el["border"], theme)
-    apply_shadow(picture, el.get("shadow"), theme)
+    apply_effects(picture, el, theme)
 
 
 # Bundled vector icon catalog (scripts/icon_catalog.py, from Material Design
@@ -1993,7 +2312,7 @@ def render_icon_element(
             icon_fill = fill if isinstance(fill, dict) else {"type": "solid", "color": "#000000"}
             apply_fill(shape, icon_fill, theme)
             apply_line(shape, el.get("border"), theme)
-            apply_shadow(shape, el.get("shadow"), theme)
+            apply_effects(shape, el, theme)
             _apply_element_opacity(shape, el.get("opacity"))
             return
         # path failed to sample — fall through to glyph/placeholder below
@@ -2272,6 +2591,12 @@ def render_slide(
     _text, page_data = read_yaml_mapping(page_path)
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     render_background(slide, page_data.get("background"), theme, size, root)
+    notes = page_data.get("notes")
+    if isinstance(notes, str) and notes.strip():
+        try:
+            slide.notes_slide.notes_text_frame.text = notes.strip()
+        except Exception as exc:
+            log(f"warning: failed to write speaker notes: {exc}")
     if page_data.get("animations"):
         log("warning: page element animations are not exported to PPTX (limitation)")
     for el in page_data.get("elements", []):
@@ -2319,13 +2644,18 @@ def replace_transition(slide_xml: bytes, transition: str) -> bytes:
     text = pattern.sub("", text)
     if transition == "none":
         return text.encode("utf-8")
+    if transition not in TRANSITIONS:
+        raise ExportError(
+            f"unknown transition '{transition}' (choose from: none, "
+            f"{', '.join(sorted(TRANSITIONS))})"
+        )
     color_map = re.search(r"<p:clrMapOvr\b[^>]*(?:/>|>.*?</p:clrMapOvr>)", text, re.DOTALL)
     common_slide = re.search(r"<p:cSld\b[^>]*(?:/>|>.*?</p:cSld>)", text, re.DOTALL)
     anchor = color_map or common_slide
     if anchor is None:
         raise ExportError("slide XML has no cSld/clrMapOvr insertion anchor")
     position = anchor.end()
-    return (text[:position] + FADE_TRANSITION_XML + text[position:]).encode("utf-8")
+    return (text[:position] + TRANSITIONS[transition] + text[position:]).encode("utf-8")
 
 
 def root_child_names(slide_xml: bytes) -> List[str]:
@@ -2336,17 +2666,23 @@ def root_child_names(slide_xml: bytes) -> List[str]:
     return [child.tag.rsplit("}", 1)[-1] for child in root]
 
 
-def has_direct_fade_transition(slide_xml: bytes) -> bool:
+def has_direct_fade_transition(slide_xml: bytes, transition: str = "fade") -> bool:
+    """True when the slide's root-level transition matches ``transition``."""
     try:
         root = ET.fromstring(slide_xml)
     except ET.ParseError as exc:
         raise ExportError(f"invalid slide XML: {exc}") from exc
-    transition = next(
+    transition_el = next(
         (child for child in root if child.tag.rsplit("}", 1)[-1] == "transition"), None
     )
-    if transition is None:
+    if transition_el is None:
         return False
-    return any(child.tag.rsplit("}", 1)[-1] == "fade" for child in transition)
+    expected = _TRANSITION_TAG.get(transition)
+    if expected is None:
+        return False
+    return any(
+        child.tag.rsplit("}", 1)[-1] == expected for child in transition_el
+    )
 
 
 def validate_transition_order(slide_xml: bytes, transition: str) -> None:
@@ -2356,8 +2692,10 @@ def validate_transition_order(slide_xml: bytes, transition: str) -> None:
         if transition_indexes:
             raise ExportError("transition=none left a root-level transition")
         return
-    if len(transition_indexes) != 1 or not has_direct_fade_transition(slide_xml):
-        raise ExportError("slide does not contain exactly one root-level fade transition")
+    if len(transition_indexes) != 1 or not has_direct_fade_transition(slide_xml, transition):
+        raise ExportError(
+            f"slide does not contain exactly one root-level '{transition}' transition"
+        )
     transition_index = transition_indexes[0]
     for required_before in ("cSld", "clrMapOvr"):
         if required_before in names and names.index(required_before) > transition_index:
@@ -2415,9 +2753,11 @@ def verify_output(pptx: Path, transition: str, expect_fonts: bool) -> Dict[str, 
         slide_xml = {name: archive.read(name) for name in slide_names}
         for data in slide_xml.values():
             validate_transition_order(data, transition)
-        transition_hits = sum(has_direct_fade_transition(data) for data in slide_xml.values())
-        if transition == "fade" and transition_hits != len(slide_names):
-            raise ExportError("fade transition was not written to every slide")
+        transition_hits = sum(
+            has_direct_fade_transition(data, transition) for data in slide_xml.values()
+        )
+        if transition != "none" and transition_hits != len(slide_names):
+            raise ExportError(f"'{transition}' transition was not written to every slide")
         fonts = [
             name
             for name in archive.namelist()
@@ -2427,7 +2767,8 @@ def verify_output(pptx: Path, transition: str, expect_fonts: bool) -> Dict[str, 
             log("note: font embedding is not supported by the local writer")
         return {
             "slides": len(slide_names),
-            "fadeTransitions": transition_hits,
+            "transitions": transition_hits,
+            "transitionType": transition,
             "fontParts": len(fonts),
             "bytes": pptx.stat().st_size,
         }
@@ -2481,9 +2822,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--output", "-o", type=Path, help="output .pptx path")
     parser.add_argument(
         "--transition",
-        choices=("fade", "none"),
+        choices=tuple(["none"] + sorted(TRANSITIONS)),
         default="fade",
-        help="slide transition written to every slide (default: fade)",
+        help="slide transition written to every slide (default: fade); "
+        "also: push, wipe, cover, split, dissolve, zoom, circle, wheel, "
+        "blinds, checker, comb, cut, diamond, newsflash, plus, pull, "
+        "random-bar, strips, wedge",
     )
     font_group = parser.add_mutually_exclusive_group()
     font_group.add_argument(

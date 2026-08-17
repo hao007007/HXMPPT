@@ -172,12 +172,32 @@ def check_bounds(page_no: int, el: Dict[str, Any], size: List[float]) -> List[Li
         issues.append(LintIssue(page_no, "WARN", element_id, f"very small element ({w:g}x{h:g}px)"))
     page_w, page_h = float(size[0]), float(size[1])
     beyond = max(x + w - page_w, y + h - page_h, -x, -y)
-    if beyond > OUT_OF_PAGE_TOLERANCE_PX:
+    if beyond <= 0:
+        return issues
+    # Intentional bleed (decorative shapes sweeping off-canvas, per
+    # reference/patterns.md) is legal as long as most of the element stays
+    # on the page; an element that is mostly outside is almost certainly a
+    # coordinate mistake. Content elements (text/chart/image) get a gentle
+    # WARN for ANY bleed, since clipped content is usually unintended.
+    visible_w = max(0.0, min(x + w, page_w) - max(x, 0.0))
+    visible_h = max(0.0, min(y + h, page_h) - max(y, 0.0))
+    area = w * h
+    outside_ratio = 1.0 - (visible_w * visible_h / area) if area > 0 else 1.0
+    is_decorative_shape = el.get("elementType") == "shape"
+    if is_decorative_shape:
+        fill = el.get("fill")
+        opacity = el.get("opacity")
+        atmospheric = (
+            isinstance(fill, dict) and fill.get("type") == "gradient"
+        ) or (isinstance(opacity, (int, float)) and opacity < 0.5)
+        if atmospheric:
+            return issues  # glow blobs / scrims may live mostly off-canvas
+    if outside_ratio > 0.5:
         issues.append(LintIssue(
             page_no, "ERROR", element_id,
-            f"extends {beyond:.0f}px beyond the page ({page_w:g}x{page_h:g})",
+            f"extends {beyond:.0f}px beyond the page ({page_w:g}x{page_h:g}) — mostly outside",
         ))
-    elif beyond > 0:
+    elif not is_decorative_shape and beyond > OUT_OF_PAGE_TOLERANCE_PX:
         issues.append(LintIssue(page_no, "WARN", element_id, f"extends {beyond:.0f}px beyond the page edge"))
     return issues
 
@@ -282,6 +302,14 @@ def _effective_background(
                 if resolved and resolved[1] in (None, 1.0):
                     value = resolved[0]
                     best = (int(value[0]), int(value[1]), int(value[2]))
+            elif isinstance(fill, dict) and fill.get("type") == "gradient":
+                # approximate the background with the gradient's last stop
+                stops = fill.get("stops") or []
+                if stops:
+                    resolved = resolve_color_rgba(stops[-1].get("color"), colors)
+                    if resolved and resolved[1] in (None, 1.0):
+                        value = resolved[0]
+                        best = (int(value[0]), int(value[1]), int(value[2]))
     return best
 
 
@@ -341,7 +369,7 @@ def check_chart(page_no: int, el: Dict[str, Any]) -> List[LintIssue]:
     series = el.get("series")
     if isinstance(series, list) and series:
         types = {str(s.get("type")) for s in series if isinstance(s, dict)}
-        if len(types) > 1:
+        if len(types) > 1 and types != {"bar", "line"}:
             issues.append(LintIssue(
                 page_no, "WARN", element_id,
                 f"mixed series types {sorted(types)} render as a static image, not an editable chart",

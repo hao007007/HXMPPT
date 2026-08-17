@@ -2,6 +2,57 @@
 
 All notable changes to the HXMPPT skill are documented here.
 
+## [2.8.0] - visual-effects upgrade (gradients, effects, native combos)
+
+Element animations remain intentionally NOT implemented (user policy).
+
+### Native rendering upgrades (previously warned/skipped)
+- **Multi-stop + radial gradients** on shapes and text: full `gsLst` stop
+  writing incl. per-stop alpha, circular `a:path` for radial; the QA preview
+  interpolates multi-stop linear and approximates radial with concentric
+  ellipses.
+- **Shape effects**: `glow {color, radius}`, `softEdge {radius}`, and
+  `reflection {strength}` — one combined effectLst per shape in strict
+  CT_EffectList order (glow → outerShdw → reflection → softEdge). Also fixed
+  a latent schema violation: effectLst is now written after `a:ln` where the
+  shape-properties sequence requires it.
+- **Text effects**: text gradient (gradFill in rPr), text outline
+  (`outline {color, width}` → a:ln), text shadow/glow/softEdge on runs.
+- **Speaker notes**: `notes` on a page exports to the notes slide, and
+  `import_pptx.py` imports notes back.
+- **Ordered-list marker styles** (`list-style-type`: decimal/lower-alpha/
+  upper-alpha/lower-roman/upper-roman/none) and **multi-column text**
+  (`content.columns` → bodyPr numCol).
+- **Photo treatments**: `treatment {type: duotone|grayscale|blur|darken,
+  color, strength}` in the shared PIL pipeline (preview matches export).
+
+### Charts
+- **Native bar+line combo with secondary axis**: line series are moved into
+  a `c:lineChart` group inside the same plotArea via XML surgery
+  (`yAxisIndex: 1` + two-entry `yAxis` list clones a hidden catAx + right
+  valAx with crosses=max); any structural failure falls back to matplotlib
+  as before. Verified by re-opening the file with python-pptx.
+- Chart polish: series `trendline {type, period}` (PowerPoint computes the
+  fit), `barGap`→overlap / `categoryGap`→gap_width mapping, donut
+  `innerRadius`→`c:holeSize`, and single-series unstyled bars get
+  vary-by-category coloring.
+- **Theme-driven chart palettes**: explicit `chart1..chart8` theme tokens
+  win; otherwise a theme with ≥3 brand tokens (primary/secondary/accent/
+  seriesAlt…) cycles them; else the built-in default. Applies to native and
+  matplotlib fallback charts.
+
+### Slides & assets
+- **19 more slide transitions** besides fade: push, wipe, cover, split,
+  dissolve, zoom, circle, wheel, blinds, checker, comb, cut, diamond,
+  newsflash, plus, pull, random-bar, strips, wedge (+ none); per-type
+  validation generalized.
+- **`reference/patterns.md`**: parameterized decoration library (dot grids,
+  corner arcs, diagonal bands, concentric rings, radial glow blobs, photo
+  scrims, title accent bars, hairline dividers, KPI plateaus, progress dots),
+  three ready page recipes, and restraint rules; linked from SKILL.md.
+
+Tests: 148 → 161, all green.
+
 ## [2.7.0] - 蒙牛风 built in as the default house style
 
 - **New preset `work/mengniu-green-gold-training`（蒙牛风）**: the user's
