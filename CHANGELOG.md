@@ -2,6 +2,100 @@
 
 All notable changes to the HXMPPT skill are documented here.
 
+## [2.7.0] - 蒙牛风 built in as the default house style
+
+- **New preset `work/mengniu-green-gold-training`（蒙牛风）**: the user's
+  cross-project default PPT style, transcribed into the Signature System
+  format (PART A corporate-training baseline + PART B signature) with
+  concrete 960×540 geometry. Palette: brand deep green #00594B (≈60% visual
+  weight) + matte gold split by surface (champagne #D9C08C on green,
+  bronze #8C6D3F on white) + cream #FAFAF8 background; bright gold #D4A017
+  explicitly banned. Per-page skeleton: top brand bar → deep-green title →
+  gold takeaway badge (top-right) → white rounded content card with soft
+  shadow → bottom green icon rail. Nine slide types (cover, section,
+  agenda, content, data, KPI, quote, checkpoint, action) with exact bounds,
+  a ready-to-copy PPTD theme-token block, a chart series order, and a
+  density baseline (training body text 14-16px, no >2 consecutive
+  text-only pages).
+- **It is the DEFAULT**: SKILL.md self-directed design now defaults to
+  mengniu-green-gold-training whenever the user does not name a style (the
+  previous "never auto-pick a preset" rule keeps applying to every other
+  preset); front-matter description announces the default.
+- Catalog: design_system README + project README updated (44 → 45 presets).
+
+## [2.6.0] - quality guardrails (layout baseline, structural lint, chart sketches)
+
+- **New `reference/layout.md`** — the default 960×540 geometry system: page
+  margins (48/40), title zone, 2/3/4-column grids with exact x-ranges, card
+  component anatomy, icon sizing classes, YaHei type scale, standard chart
+  bounds, density guardrails, and contrast floors. SKILL.md self-directed
+  design now mandates snapping to these grids instead of inventing per-page
+  coordinates (a direct fix for unstable self-directed layouts).
+- **New `scripts/lint_pptd.py`** — structural defect linter (no eyes needed):
+  ERROR on out-of-bounds elements (>16px), chart data problems (duplicate
+  columns, row length, encode refs), and missing local images; WARN on
+  marginal overhang, text-overflow risk (CJK-aware width estimation),
+  text-on-text overlap (>30%), text/background contrast below 3:1 (WCAG
+  luminance math), unknown icon names, degenerate elements, and mixed chart
+  types that degrade to static images. Text/JSON report; exit 1 on errors.
+  SKILL.md step5 now runs it before the visual checklist.
+- **Chart sketches in QA previews** — `export_images.py` draws bar/line/area/
+  pie/donut/scatter from the real `data.cols/rows` with resolved theme
+  colors (grouped bars, polylines with markers, sliced pies with percentage
+  labels and donut holes, scatter dots, legends, thinned axis labels), so the
+  model can judge chart correctness in the overview image. Exotic types and
+  mixed series keep the labeled placeholder.
+- **SKILL.md**: new "Icons and charts usage" generation guidance (when each
+  page must carry icons/charts, how to pick chart type by argument, style
+  consistency rules); step5 renumbered with lint first.
+- Tests: +15 (lint 12, chart sketches 3). Suite 107 → 122, all green.
+
+## [2.5.0] - data files to charts
+
+- New `scripts/data_to_chart.py`: reads **CSV / JSON / XLSX** (openpyxl
+  auto-installed on demand, same opt-out as matplotlib), infers column
+  semantics (numeric / categorical / date), and emits a ready-to-paste PPTD
+  `elementType: chart` element with the recommended chart type plus the
+  reasoning (`--json` exposes both).
+- Recommendation heuristics: OHLC columns → candlestick; source/target/flow →
+  sankey; parent/child hierarchy → treemap; dense two-category matrix →
+  heatmap; time axis → line; two/three numerics → scatter/bubble; positive
+  parts-of-a-whole (≤6) → pie; total/subtotal markers → waterfall; otherwise
+  grouped bar. `--type` forces any of the 13 series types with automatic plan
+  adaptation; `--x/--y/--title/--sheet/--max-rows` refine the output.
+- Output hygiene: integral floats stay ints, bare quarters (Q1..Q4) count as
+  categories (grouped bar, not fake time series), pie/donut roll >6 slices
+  into 其他, bar aggregates >20 categories to top-19 + 其他, time series cap
+  at --max-rows. Single-series charts reference theme tokens (`$primary`) so
+  they inherit the deck palette.
+- SKILL.md step3 gained a "Data files → charts" workflow (never retype data by
+  hand; chart type follows the page's argument, not just the data shape).
+- Tests: new `tests/test_data_to_chart.py` (22 cases — all 9 shape
+  recommendations, JSON inputs, overrides, coercion, and round-trips that
+  render the generated element through the real exporter). Suite 83 → 105.
+
+## [2.4.0] - vector icon catalog
+
+- **Icons are now native vector shapes**: a bundled catalog of 503 icon names
+  (`scripts/icon_catalog.py`, Material Design Icons / Apache 2.0, path data
+  embedded at development time — zero runtime network access) renders each icon
+  as an editable PowerPoint freeform with fill/border/shadow/opacity honored and
+  the aspect ratio always preserved (centered, never stretched).
+- Lookup order: catalog → Font Awesome alias map (63 legacy FA-style names like
+  `fas:heart`, `magnifying-glass` keep working, now upgraded to vectors) →
+  legacy Unicode glyphs → rounded-rect placeholder with a warning. Optional
+  `fas:`/`far:`/`mdi:` prefixes are stripped.
+- Refactor: `_render_custom_shape` now delegates to a shared
+  `_build_path_freeform` helper (with `preserve_aspect` mode); icons apply
+  rotation/flip without resetting their aspect-preserved geometry.
+- QA previews (`export_images.py`) draw real vector silhouettes for icons and
+  custom SVG-path shapes via an even-odd XOR mask (hollows render as holes);
+  the Unicode-glyph fallback remains for non-catalog names.
+- Docs: new `reference/icons.md` catalog index (17 categories, aliases listed);
+  `reference/pptd.md` icon section rewritten; README capability table updated.
+- Tests: new `IconShapeTests` (resolution, catalog integrity, aspect-ratio
+  property, fallback chain); suite 75 → 83, all green.
+
 ## [2.3.0] - font locked to Microsoft YaHei
 
 - 微软雅黑 (Microsoft YaHei) is now the **only** font: `font_name()` is the

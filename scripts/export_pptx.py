@@ -147,6 +147,12 @@ from pptx.util import Emu, Pt  # noqa: E402
 from pptx.oxml.ns import qn  # noqa: E402
 from PIL import Image as PILImage  # noqa: E402
 
+try:  # the bundled vector catalog ships next to this script
+    from icon_catalog import ICONS, ICON_ALIASES  # noqa: E402
+except ImportError:  # degrade to Unicode glyphs when the catalog is missing
+    ICONS = {}
+    ICON_ALIASES = {}
+
 A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 
 
@@ -1005,10 +1011,10 @@ def render_text_frame(
         _set_bullet(paragraph, attrs.get("list"))
 
         for run_data in para.get("runs") or [{"text": ""}]:
-            run = paragraph.add_run()
             if run_data["text"] == "\x0b":
-                run._r.add_break()
+                paragraph._p.add_br()
                 continue
+            run = paragraph.add_run()
             run.text = run_data["text"]
             merged = dict(style)
             for key, value in run_data.items():
@@ -1468,27 +1474,42 @@ def _sample_svg_path(
     return [subpath for subpath in subpaths if len(subpath["points"]) >= 2] or None
 
 
-def _render_custom_shape(slide: Any, el: Dict[str, Any]) -> Any:
-    path = el.get("path")
-    view_box = el.get("viewBox")
-    bounds = el["bounds"]
-    if not path or not view_box:
-        log("warning: custom shape missing path/viewBox; skipped")
-        return None
+def _build_path_freeform(
+    slide: Any,
+    bounds: List[float],
+    path: str,
+    view_box: Sequence[float],
+    preserve_aspect: bool = False,
+) -> Any:
+    """Build a freeform shape from SVG path data mapped onto ``bounds``.
+
+    ``preserve_aspect=True`` scales uniformly (min of the axis ratios) and
+    centers the drawing inside the bounds — the right behavior for icons,
+    where a square 24x24 viewBox must not be stretched into a wide box.
+    """
     subpaths = _sample_svg_path(path)
     if not subpaths:
         return None
-    scale_x = bounds[2] / float(view_box[0])
-    scale_y = bounds[3] / float(view_box[1])
+    vw = float(view_box[0])
+    vh = float(view_box[1])
+    if preserve_aspect:
+        scale_x = scale_y = min(bounds[2] / vw, bounds[3] / vh)
+        offset_x = bounds[0] + (bounds[2] - vw * scale_x) / 2.0
+        offset_y = bounds[1] + (bounds[3] - vh * scale_y) / 2.0
+    else:
+        scale_x = bounds[2] / vw
+        scale_y = bounds[3] / vh
+        offset_x = bounds[0]
+        offset_y = bounds[1]
     first = subpaths[0]["points"][0]
     freeform = slide.shapes.build_freeform(
-        Pt(first[0] * scale_x + bounds[0]),
-        Pt(first[1] * scale_y + bounds[1]),
+        Pt(first[0] * scale_x + offset_x),
+        Pt(first[1] * scale_y + offset_y),
         scale=1.0,
     )
     for index, subpath in enumerate(subpaths):
         mapped = [
-            (x * scale_x + bounds[0], y * scale_y + bounds[1])
+            (x * scale_x + offset_x, y * scale_y + offset_y)
             for x, y in subpath["points"]
         ]
         if index == 0:
@@ -1500,6 +1521,32 @@ def _render_custom_shape(slide: Any, el: Dict[str, Any]) -> Any:
             [(Pt(x), Pt(y)) for x, y in vertices], close=subpath["closed"]
         )
     return freeform.convert_to_shape()
+
+
+def _apply_rotation_flip(shape: Any, rotation: float, flip: Optional[List[bool]]) -> None:
+    """Apply rotation/flip without touching the shape's position or size."""
+    if rotation:
+        shape.rotation = rotation
+    if flip and any(flip):
+        try:
+            xfrm = _find_xfrm(shape._element)
+            if xfrm is not None:
+                if flip[0]:
+                    xfrm.set("flipH", "1")
+                if len(flip) > 1 and flip[1]:
+                    xfrm.set("flipV", "1")
+        except Exception:
+            pass
+
+
+def _render_custom_shape(slide: Any, el: Dict[str, Any]) -> Any:
+    path = el.get("path")
+    view_box = el.get("viewBox")
+    bounds = el["bounds"]
+    if not path or not view_box:
+        log("warning: custom shape missing path/viewBox; skipped")
+        return None
+    return _build_path_freeform(slide, bounds, path, view_box)
 
 
 def _bezier_through_points(
@@ -1795,9 +1842,10 @@ def render_image_element(
     apply_shadow(picture, el.get("shadow"), theme)
 
 
-# Unicode fallback glyphs for common Font Awesome icon names. Glyphs are
-# monochrome text symbols that respect the requested fill color, so decks stay
-# readable on machines without a Font Awesome font installed.
+# Bundled vector icon catalog (scripts/icon_catalog.py, from Material Design
+# Icons, Apache 2.0): every name renders as a native editable freeform shape
+# with the requested fill/border/shadow/opacity. ICON_GLYPHS below is the
+# legacy Unicode-glyph fallback for names not present in the catalog.
 ICON_GLYPHS: Dict[str, str] = {
     "arrow-right": "\u2192",
     "arrow-left": "\u2190",
@@ -1909,13 +1957,24 @@ ICON_GLYPHS: Dict[str, str] = {
 }
 
 
+def resolve_icon_name(icon_name: str) -> Optional[str]:
+    """Resolve an iconName (optionally ``style:``-prefixed) to a catalog entry."""
+    name = icon_name.split(":", 1)[-1] if ":" in icon_name else icon_name
+    name = name.strip().lower()
+    if name in ICONS:
+        return name
+    aliased = ICON_ALIASES.get(name)
+    if aliased and aliased in ICONS:
+        return aliased
+    return None
+
+
 def render_icon_element(
     slide: Any, el: Dict[str, Any], theme: Dict[str, Any], root: Optional[Path] = None
 ) -> None:
     bounds = el["bounds"]
     icon_name = str(el.get("iconName", ""))
     glyph_name = icon_name.split(":", 1)[-1] if ":" in icon_name else icon_name
-    glyph = ICON_GLYPHS.get(glyph_name)
     colors = theme.get("colors") or {}
     fill = el.get("fill")
     color = RGBColor(0, 0, 0)
@@ -1923,6 +1982,22 @@ def render_icon_element(
         resolved = resolve_color_rgba(fill.get("color"), colors)
         if resolved:
             color = resolved[0]
+    catalog_name = resolve_icon_name(icon_name)
+    if catalog_name:
+        vw, vh, path = ICONS[catalog_name]
+        shape = _build_path_freeform(slide, bounds, path, (vw, vh), preserve_aspect=True)
+        if shape is not None:
+            # The freeform already carries the aspect-preserved geometry, so
+            # only rotation/flip are applied — do NOT reset width/height here.
+            _apply_rotation_flip(shape, el.get("rotation", 0), el.get("flip"))
+            icon_fill = fill if isinstance(fill, dict) else {"type": "solid", "color": "#000000"}
+            apply_fill(shape, icon_fill, theme)
+            apply_line(shape, el.get("border"), theme)
+            apply_shadow(shape, el.get("shadow"), theme)
+            _apply_element_opacity(shape, el.get("opacity"))
+            return
+        # path failed to sample — fall through to glyph/placeholder below
+    glyph = ICON_GLYPHS.get(glyph_name)
     if glyph:
         textbox = slide.shapes.add_textbox(
             Pt(bounds[0]), Pt(bounds[1]), Pt(bounds[2]), Pt(bounds[3])
@@ -1948,7 +2023,7 @@ def render_icon_element(
     )
     apply_fill(shape, el.get("fill"), theme)
     apply_line(shape, el.get("border"), theme)
-    log(f"warning: icon '{icon_name}' has no local glyph; rendered as placeholder")
+    log(f"warning: icon '{icon_name}' not in the bundled catalog; rendered as placeholder")
 
 
 def _cell_border(cell: Any, border_spec: Any, theme: Dict[str, Any]) -> None:

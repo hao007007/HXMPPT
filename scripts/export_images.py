@@ -8,7 +8,8 @@ stitches all pages into a single overview image a multimodal model can review.
 
 Rendering is intentionally lightweight (a QA preview, not a pixel-perfect
 replica): it draws backgrounds (solid/gradient/image), text, common shapes,
-images, tables, icon glyphs, and labeled chart placeholder boxes. Chart pixels
+custom SVG-path shapes, images, tables, vector icons (bundled catalog) with a
+Unicode-glyph fallback, and labeled chart placeholder boxes. Chart pixels
 are not replicated; chart correctness is verified in the exported PPTX.
 Overflow and layout problems remain visible because text is drawn wrapped but
 not clipped.
@@ -28,12 +29,15 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from export_pptx import (  # noqa: E402
     ExportError,
+    ICONS,
+    ICON_ALIASES,
     ICON_GLYPHS,
     RichTextParser,
     _apply_crop_shape,
     _crop_image,
     _fit_image,
     _resolve_image_source,
+    _sample_svg_path,
     ensure_package,
     find_manifest,
     font_name,
@@ -42,6 +46,7 @@ from export_pptx import (  # noqa: E402
     read_yaml_mapping,
     resolve_color,
     resolve_color_rgba,
+    resolve_icon_name,
     resolve_text_style,
     safe_project_path,
 )
@@ -100,6 +105,93 @@ def _load_font(image_font: Any, size: int, bold: bool = False) -> Any:
         return image_font.load_default(size=size)
     except TypeError:
         return image_font.load_default()
+
+
+def _rgb_triplet(color: Any) -> Tuple[int, int, int]:
+    """python-pptx RGBColor subclasses tuple as (r, g, b)."""
+    return (int(color[0]), int(color[1]), int(color[2]))
+
+
+def _fill_color_alpha(
+    el: Dict[str, Any], theme: Dict[str, Any]
+) -> Tuple[Tuple[int, int, int], float]:
+    colors = theme.get("colors") or {}
+    fill = el.get("fill")
+    color, alpha = (0, 0, 0), 1.0
+    if isinstance(fill, dict):
+        source = fill
+        if fill.get("type") == "gradient":
+            stops = fill.get("stops") or []
+            source = stops[0] if stops else fill
+        resolved = resolve_color_rgba(source.get("color"), colors)
+        if resolved:
+            color = _rgb_triplet(resolved[0])
+            if resolved[1] is not None:
+                alpha = float(resolved[1])
+    opacity = el.get("opacity")
+    if isinstance(opacity, (int, float)) and 0 <= opacity < 1:
+        alpha = min(alpha, float(opacity))
+    return color, alpha
+
+
+def _draw_svg_silhouette(
+    draw: Any,
+    bounds: List[float],
+    path: str,
+    view_box: Sequence[float],
+    color: Tuple[int, int, int],
+    alpha: float,
+    preserve_aspect: bool = False,
+) -> bool:
+    """Draw sampled SVG path contours as an even-odd filled silhouette.
+
+    Contours are XOR-composited on a 1-bit mask so subpath hollows (e.g. the
+    hole inside a ring icon) come out transparent — matching the winding
+    behavior of the PPTX freeform exporter closely enough for QA previews.
+    """
+    subpaths = _sample_svg_path(path)
+    if not subpaths:
+        return False
+    vw, vh = float(view_box[0]), float(view_box[1])
+    if vw <= 0 or vh <= 0:
+        return False
+    x0, y0, bw, bh = bounds
+    if preserve_aspect:
+        scale = min(bw / vw, bh / vh)
+        scale_x = scale_y = scale
+        offset_x = x0 + (bw - vw * scale) / 2.0
+        offset_y = y0 + (bh - vh * scale) / 2.0
+    else:
+        scale_x, scale_y = bw / vw, bh / vh
+        offset_x, offset_y = x0, y0
+    polys = []
+    for subpath in subpaths:
+        pts = [
+            (px * scale_x + offset_x, py * scale_y + offset_y)
+            for px, py in subpath["points"]
+        ]
+        if len(pts) >= 3:
+            polys.append(pts)
+    if not polys:
+        return False
+    try:
+        from PIL import Image, ImageChops, ImageDraw as PILDraw
+
+        target = draw._image
+        width, height = target.size
+        mask = Image.new("1", (width, height), 0)
+        for pts in polys:
+            one = Image.new("1", (width, height), 0)
+            PILDraw.Draw(one).polygon(pts, fill=1)
+            mask = ImageChops.logical_xor(mask, one)
+        layer = Image.new(
+            "RGBA", (width, height), (color[0], color[1], color[2], int(alpha * 255))
+        )
+        target.paste(layer, (0, 0), mask)
+        return True
+    except Exception as exc:
+        log(f"warning: could not draw vector path preview: {exc}")
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -310,6 +402,12 @@ def _render_element(
         _draw_rich_text(draw, image_font, box, content, theme, scale)
     elif element_type == "shape":
         shape_name = el.get("shapeName", "rect")
+        if shape_name == "custom" and el.get("path") and el.get("viewBox"):
+            color, alpha = _fill_color_alpha(el, theme)
+            if _draw_svg_silhouette(
+                draw, bounds, str(el["path"]), el["viewBox"], color, alpha
+            ):
+                return  # rectangle fallback below when sampling fails
         fill_color = _draw_fill(draw, el.get("fill"), theme, box)
         border = el.get("border")
         outline = None
@@ -374,25 +472,35 @@ def _render_element(
         _render_table(draw, image_font, el, theme, bounds, scale)
     elif element_type == "icon":
         icon_name = str(el.get("iconName", ""))
-        glyph_name = icon_name.split(":", 1)[-1] if ":" in icon_name else icon_name
-        glyph = ICON_GLYPHS.get(glyph_name)
-        if glyph:
-            fill = el.get("fill")
-            color = (0, 0, 0)
-            if isinstance(fill, dict):
-                resolved = resolve_color_rgba(fill.get("color"), colors)
-                if resolved:
-                    color = resolved[0]
-            size = max(6, int(min(bounds[2], bounds[3]) * 0.7))
-            font = _load_font(image_font, size)
-            text_width = draw.textlength(glyph, font=font)
-            x = bounds[0] + (bounds[2] - text_width) / 2
-            y = bounds[1] + (bounds[3] - size) / 2
-            draw.text((x, y), glyph, font=font, fill=color)
-        else:
-            draw.rectangle(box, outline=(180, 180, 185), fill=(240, 240, 242))
+        catalog_name = resolve_icon_name(icon_name)
+        drawn = False
+        if catalog_name:
+            vw, vh, icon_path = ICONS[catalog_name]
+            color, alpha = _fill_color_alpha(el, theme)
+            drawn = _draw_svg_silhouette(
+                draw, bounds, icon_path, (vw, vh), color, alpha, preserve_aspect=True
+            )
+        if not drawn:
+            glyph_name = icon_name.split(":", 1)[-1] if ":" in icon_name else icon_name
+            glyph = ICON_GLYPHS.get(glyph_name)
+            if glyph:
+                fill = el.get("fill")
+                color = (0, 0, 0)
+                if isinstance(fill, dict):
+                    resolved = resolve_color_rgba(fill.get("color"), colors)
+                    if resolved:
+                        color = resolved[0]
+                size = max(6, int(min(bounds[2], bounds[3]) * 0.7))
+                font = _load_font(image_font, size)
+                text_width = draw.textlength(glyph, font=font)
+                x = bounds[0] + (bounds[2] - text_width) / 2
+                y = bounds[1] + (bounds[3] - size) / 2
+                draw.text((x, y), glyph, font=font, fill=color)
+            else:
+                draw.rectangle(box, outline=(180, 180, 185), fill=(240, 240, 242))
     elif element_type == "chart":
-        _render_chart_placeholder(draw, image_font, el, theme, bounds, scale)
+        if not _sketch_chart(draw, image_font, el, theme, bounds, scale):
+            _render_chart_placeholder(draw, image_font, el, theme, bounds, scale)
 
 
 def _render_table(
@@ -473,6 +581,314 @@ def _render_table(
                 for cc in range(c, c + cs):
                     covered.add((rr, cc))
             c += 1
+
+
+_SKETCH_PALETTE = [
+    (69, 123, 220), (224, 98, 98), (250, 186, 72), (87, 179, 120),
+    (140, 122, 220), (90, 170, 200), (200, 110, 180), (130, 135, 145),
+]
+_SKETCH_FRAME_FILL = (247, 248, 250)
+_SKETCH_AXIS = (170, 175, 185)
+
+
+def _num(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        return float(str(value).replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _tint(color: Tuple[int, int, int], factor: float) -> Tuple[int, int, int]:
+    """Mix a color toward white; factor 0 = original, 1 = white."""
+    return tuple(int(c + (255 - c) * factor) for c in color)  # type: ignore[return-value]
+
+
+def _series_color(spec: Dict[str, Any], index: int, theme: Dict[str, Any]) -> Tuple[int, int, int]:
+    colors = theme.get("colors") or {}
+    source = spec.get("fill") or spec.get("lineColor")
+    if isinstance(source, str):
+        resolved = resolve_color_rgba(source, colors)
+        if resolved:
+            value = resolved[0]
+            return (int(value[0]), int(value[1]), int(value[2]))
+    elif isinstance(source, dict):
+        resolved = resolve_color_rgba(source.get("color"), colors)
+        if resolved:
+            value = resolved[0]
+            return (int(value[0]), int(value[1]), int(value[2]))
+    return _SKETCH_PALETTE[index % len(_SKETCH_PALETTE)]
+
+
+def _chart_table(el: Dict[str, Any]) -> Optional[Tuple[List[str], List[List[Any]]]]:
+    data = el.get("data")
+    if not isinstance(data, dict):
+        return None
+    cols, rows = data.get("cols"), data.get("rows")
+    if not isinstance(cols, list) or not cols or not isinstance(rows, list):
+        return None
+    return cols, rows
+
+
+def _column_values(cols: List[str], rows: List[List[Any]], name: Any) -> List[Any]:
+    key = str(name)
+    for index, col in enumerate(cols):
+        if str(col) == key:
+            return [row[index] if index < len(row) else None for row in rows]
+    return []
+
+
+def _sketch_frame(
+    draw: Any, image_font: Any, bounds: List[float], scale: float, el: Dict[str, Any]
+) -> Tuple[float, float, float, float]:
+    x0, y0 = bounds[0], bounds[1]
+    x1, y1 = bounds[0] + bounds[2], bounds[1] + bounds[3]
+    draw.rectangle((x0, y0, x1, y1), fill=_SKETCH_FRAME_FILL, outline=_SKETCH_AXIS)
+    title = el.get("title")
+    if isinstance(title, dict):
+        title = title.get("text")
+    if title:
+        font = _load_font(image_font, max(10, int(12 * scale)))
+        draw.text((x0 + 8, y0 + 5), str(title), font=font, fill=(70, 75, 85))
+    return x0, y0, x1, y1
+
+
+def _sketch_value_scale(values: List[float], height: float) -> Tuple[float, float, float]:
+    lo, hi = min(values + [0.0]), max(values + [0.0])
+    if math.isclose(lo, hi):
+        hi = lo + 1.0
+    span = hi - lo
+    return lo, hi, height / span
+
+
+def _sketch_cartesian(
+    draw: Any,
+    image_font: Any,
+    el: Dict[str, Any],
+    theme: Dict[str, Any],
+    bounds: List[float],
+    scale: float,
+    area_mode: bool,
+) -> None:
+    cols, rows = _chart_table(el) or ([], [])
+    series = [s for s in (el.get("series") or []) if isinstance(s, dict) and s.get("type") in ("bar", "line", "area")]
+    if not series:
+        raise ValueError("no plottable series")
+    x_col = series[0].get("encode", {}).get("x")
+    categories: List[Any] = []
+    for value in _column_values(cols, rows, x_col):
+        if value not in categories:
+            categories.append(value)
+    if not categories:
+        raise ValueError("no categories")
+    series_values: List[Tuple[Dict[str, Any], List[float]]] = []
+    for spec in series:
+        y_col = spec.get("encode", {}).get("y")
+        column = _column_values(cols, rows, y_col)
+        values = [_num(v) for v in column]
+        if all(v is None for v in values):
+            raise ValueError(f"non-numeric series '{y_col}'")
+        series_values.append((spec, [v if v is not None else 0.0 for v in values]))
+    all_values = [v for _, values in series_values for v in values]
+
+    x0, y0, x1, y1 = _sketch_frame(draw, image_font, bounds, scale, el)
+    top = y0 + (22 * scale if el.get("title") else 8 * scale)
+    py1 = y1 - 20 * scale
+    px0, px1 = x0 + 34 * scale, x1 - 8 * scale
+    lo, hi, per_px = _sketch_value_scale(all_values, py1 - top)
+
+    def y_of(value: float) -> float:
+        return py1 - (value - lo) * per_px
+
+    for fraction in (0.25, 0.5, 0.75):
+        gy = py1 - (py1 - top) * fraction
+        draw.line([(px0, gy), (px1, gy)], fill=(232, 234, 238))
+    draw.line([(px0, top), (px0, py1), (px1, py1)], fill=_SKETCH_AXIS, width=max(1, int(scale)))
+
+    kind = series[0].get("type")
+    slot = (px1 - px0) / len(categories)
+    zero_y = y_of(min(max(0.0, lo), hi))
+    for s_index, (spec, values) in enumerate(series_values):
+        color = _series_color(spec, s_index, theme)
+        if kind == "bar":
+            bar_w = (slot * 0.7) / len(series_values)
+            for c_index, value in enumerate(values):
+                cx = px0 + slot * c_index + slot * 0.15 + bar_w * s_index
+                y = y_of(value)
+                draw.rectangle(
+                    (cx, min(y, zero_y), cx + bar_w, max(y, zero_y)),
+                    fill=color,
+                )
+        else:
+            points = [
+                (px0 + slot * (c_index + 0.5), y_of(value))
+                for c_index, value in enumerate(values)
+            ]
+            if len(points) >= 2:
+                if area_mode:
+                    polygon = [(points[0][0], py1)] + points + [(points[-1][0], py1)]
+                    draw.polygon(polygon, fill=_tint(color, 0.65))
+                draw.line(points, fill=color, width=max(1, int(2 * scale)))
+                for px, py in points:
+                    draw.ellipse((px - 2 * scale, py - 2 * scale, px + 2 * scale, py + 2 * scale), fill=color)
+
+    label_every = max(1, len(categories) // 8)
+    font = _load_font(image_font, max(8, int(10 * scale)))
+    for c_index, category in enumerate(categories):
+        if c_index % label_every:
+            continue
+        label = str(category if category is not None else "")
+        if not label:
+            continue
+        w = draw.textlength(label, font=font)
+        draw.text((px0 + slot * (c_index + 0.5) - w / 2, py1 + 3 * scale), label, font=font, fill=(90, 95, 105))
+    if len(series_values) > 1:
+        legend_x = x1 - 8 * scale
+        for s_index, (spec, values) in enumerate(reversed(series_values)):
+            color = _series_color(spec, len(series_values) - 1 - s_index, theme)
+            name = str(spec.get("name") or spec.get("encode", {}).get("y") or "")
+            font = _load_font(image_font, max(8, int(10 * scale)))
+            w = draw.textlength(name, font=font)
+            legend_x -= w + 14 * scale
+            draw.rectangle((legend_x, y0 + 8 * scale, legend_x + 8 * scale, y0 + 16 * scale), fill=color)
+            draw.text((legend_x + 10 * scale, y0 + 5 * scale), name, font=font, fill=(90, 95, 105))
+
+
+def _sketch_pie(
+    draw: Any,
+    image_font: Any,
+    el: Dict[str, Any],
+    theme: Dict[str, Any],
+    bounds: List[float],
+    scale: float,
+) -> None:
+    cols, rows = _chart_table(el) or ([], [])
+    spec = next((s for s in (el.get("series") or []) if isinstance(s, dict) and s.get("type") == "pie"), None)
+    if spec is None:
+        raise ValueError("no pie series")
+    encode = spec.get("encode") or {}
+    labels = [str(v) for v in _column_values(cols, rows, encode.get("category"))]
+    raw_values = [_num(v) for v in _column_values(cols, rows, encode.get("value"))]
+    pairs = [(l, v) for l, v in zip(labels, raw_values) if v is not None and v > 0]
+    if not pairs:
+        raise ValueError("no positive pie values")
+
+    x0, y0, x1, y1 = _sketch_frame(draw, image_font, bounds, scale, el)
+    legend_h = 16 * scale if len(pairs) > 1 else 0
+    cx = (x0 + x1) / 2
+    cy = (y0 + legend_h + y1) / 2
+    radius = min(x1 - x0, y1 - y0 - legend_h) / 2 - 14 * scale
+    total = sum(v for _, v in pairs)
+    start = -90.0
+    fills = spec.get("fill")
+    palette = []
+    if isinstance(fills, list) and fills:
+        colors = theme.get("colors") or {}
+        for item in fills:
+            resolved = resolve_color_rgba(item if isinstance(item, str) else item.get("color"), colors)
+            palette.append((int(resolved[0][0]), int(resolved[0][1]), int(resolved[0][2])) if resolved else _SKETCH_PALETTE[len(palette) % len(_SKETCH_PALETTE)])
+    font = _load_font(image_font, max(8, int(10 * scale)))
+    for index, (label, value) in enumerate(pairs):
+        sweep = 360.0 * value / total
+        color = palette[index] if palette else _SKETCH_PALETTE[index % len(_SKETCH_PALETTE)]
+        draw.pieslice((cx - radius, cy - radius, cx + radius, cy + radius), start, start + sweep, fill=color)
+        if value / total >= 0.08:
+            angle = math.radians(start + sweep / 2)
+            lx = cx + math.cos(angle) * radius * 0.65
+            ly = cy + math.sin(angle) * radius * 0.65
+            pct = f"{value / total:.0%}"
+            w = draw.textlength(pct, font=font)
+            draw.text((lx - w / 2, ly - 5 * scale), pct, font=font, fill=(255, 255, 255))
+        start += sweep
+    inner = spec.get("innerRadius")
+    if isinstance(inner, (int, float)) and 0 < inner < 1:
+        hole = radius * float(inner)
+        draw.ellipse((cx - hole, cy - hole, cx + hole, cy + hole), fill=_SKETCH_FRAME_FILL)
+    if len(pairs) > 1:
+        lx = x0 + 8 * scale
+        for index, (label, value) in enumerate(pairs):
+            color = palette[index] if palette else _SKETCH_PALETTE[index % len(_SKETCH_PALETTE)]
+            draw.rectangle((lx, y1 - 12 * scale, lx + 8 * scale, y1 - 4 * scale), fill=color)
+            draw.text((lx + 10 * scale, y1 - 14 * scale), label, font=font, fill=(90, 95, 105))
+            lx += 10 * scale + draw.textlength(label, font=font) + 12 * scale
+
+
+def _sketch_scatter(
+    draw: Any,
+    image_font: Any,
+    el: Dict[str, Any],
+    theme: Dict[str, Any],
+    bounds: List[float],
+    scale: float,
+) -> None:
+    cols, rows = _chart_table(el) or ([], [])
+    spec = next((s for s in (el.get("series") or []) if isinstance(s, dict) and s.get("type") == "scatter"), None)
+    if spec is None:
+        raise ValueError("no scatter series")
+    encode = spec.get("encode") or {}
+    xs = [_num(v) for v in _column_values(cols, rows, encode.get("x"))]
+    ys = [_num(v) for v in _column_values(cols, rows, encode.get("y"))]
+    points = [(x, y) for x, y in zip(xs, ys) if x is not None and y is not None]
+    if not points:
+        raise ValueError("no numeric scatter points")
+
+    x0, y0, x1, y1 = _sketch_frame(draw, image_font, bounds, scale, el)
+    top = y0 + (22 * scale if el.get("title") else 8 * scale)
+    px0, px1, py1 = x0 + 12 * scale, x1 - 8 * scale, y1 - 10 * scale
+    xs_all = [p[0] for p in points]
+    ys_all = [p[1] for p in points]
+    x_lo, x_hi = min(xs_all), max(xs_all)
+    y_lo, y_hi = min(ys_all), max(ys_all)
+    if math.isclose(x_lo, x_hi):
+        x_hi = x_lo + 1.0
+    if math.isclose(y_lo, y_hi):
+        y_hi = y_lo + 1.0
+    color = _series_color(spec, 0, theme)
+    draw.line([(px0, top), (px0, py1), (px1, py1)], fill=_SKETCH_AXIS, width=max(1, int(scale)))
+    for value_x, value_y in points:
+        px = px0 + (value_x - x_lo) / (x_hi - x_lo) * (px1 - px0)
+        py = py1 - (value_y - y_lo) / (y_hi - y_lo) * (py1 - top)
+        draw.ellipse((px - 2.5 * scale, py - 2.5 * scale, px + 2.5 * scale, py + 2.5 * scale), fill=color)
+
+
+def _sketch_chart(
+    draw: Any,
+    image_font: Any,
+    el: Dict[str, Any],
+    theme: Dict[str, Any],
+    bounds: List[float],
+    scale: float,
+) -> bool:
+    """Draw a simplified, data-true chart sketch for the common chart types.
+
+    Returns False when the chart type/data is not sketchable; the caller then
+    falls back to the labeled placeholder box. The sketch is for visual QA
+    (does the trend look right, are the labels readable) — pixel fidelity
+    stays the exported PPTX's job.
+    """
+    series_types = []
+    for spec in el.get("series") or []:
+        if isinstance(spec, dict):
+            series_types.append(str(spec.get("type")))
+    if len(set(series_types)) != 1 or not series_types:
+        return False
+    kind = series_types[0]
+    try:
+        if kind in ("bar", "line", "area"):
+            _sketch_cartesian(draw, image_font, el, theme, bounds, scale, area_mode=(kind == "area"))
+        elif kind == "pie":
+            _sketch_pie(draw, image_font, el, theme, bounds, scale)
+        elif kind == "scatter":
+            _sketch_scatter(draw, image_font, el, theme, bounds, scale)
+        else:
+            return False
+        return True
+    except Exception as exc:
+        log(f"warning: chart sketch failed, using placeholder: {exc}")
+        return False
 
 
 def _render_chart_placeholder(

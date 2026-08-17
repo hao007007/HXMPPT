@@ -23,7 +23,7 @@ Export runs 100% locally through python-pptx — **no Node.js, no browser, no Ki
 | Lines (2-point arrows, multi-point sharp / round / smooth curves) | ✅ native |
 | Images (crop incl. negative "outset" → fit → cropShape, remote URLs cached by URL hash) | ✅ native (cropShape: roundRect/ellipse/rect) |
 | Image fills on shapes (`a:blipFill`, incl. opacity) | ✅ native |
-| Icons (≈100 common names as fill-colored Unicode glyphs, placeholder fallback) | ✅ native |
+| Icons (500+ bundled vector names as native editable shapes + FA alias map, Unicode-glyph & placeholder fallbacks) | ✅ native |
 | Tables (column/row ratios, merged cells, per-side BorderSpec arrays, bodyStyles) | ✅ native |
 | Charts — bar / line / area / scatter / bubble / pie / donut / radar | ✅ **native, editable** |
 | Charts — candlestick / waterfall / heatmap / treemap / sunburst / sankey / mixed combos | ✅ image fallback (matplotlib) |
@@ -59,8 +59,17 @@ Set `HXMPPT_NO_INSTALL=1` to disable auto-install (air-gapped / CI) — the expo
 # Export a PPTD project to PPTX (fade transitions by default)
 python3 scripts/export_pptx.py /path/to/deck/deck.pptd --output /path/to/deck/deck.pptx
 
-# Visual QA previews (per-page JPEGs + stitched overview)
+# Visual QA previews (per-page JPEGs + stitched overview; sketches common
+# chart types from the real data)
 python3 scripts/export_images.py /path/to/deck/deck.pptd --output /path/to/deck/.qa-images
+
+# Structural lint: out-of-bounds, text overflow risk, overlaps, contrast,
+# chart data problems, missing media, unknown icons (exits 1 on errors)
+python3 scripts/lint_pptd.py /path/to/deck/deck.pptd
+
+# Convert a data file (CSV/JSON/XLSX) into a PPTD chart element with a
+# recommended chart type; prints ready-to-paste YAML (add --json for a summary)
+python3 scripts/data_to_chart.py /path/to/data.csv
 
 # Import an existing PPTX for editing (best effort, see warnings)
 python3 scripts/import_pptx.py /path/to/deck.pptx --output /path/to/project
@@ -82,11 +91,16 @@ python3 -m unittest discover -s tests -p 'test_*.py'
 ```
 SKILL.md                     agent workflow: requirements → design → QA → export
 reference/pptd.md            the PPTD DSL specification (authoritative)
+reference/layout.md          default 960×540 layout geometry (margins/grids/sizes)
+reference/icons.md           bundled vector icon catalog (500+ names, by category)
 reference/slides_categories.md, *.md   design guides per scenario
-reference/design_system/     44 preset design systems (see its README index)
+reference/design_system/     45 preset design systems (see its README index); default house style: 蒙牛风 (mengniu-green-gold-training)
 scripts/export_pptx.py       local PPTD → PPTX renderer
+scripts/data_to_chart.py     CSV/JSON/XLSX → PPTD chart element (type inference)
 scripts/import_pptx.py       best-effort PPTX → PPTD importer
-scripts/export_images.py     local PPTD → JPEG QA previews
+scripts/export_images.py     local PPTD → JPEG QA previews (with chart sketches)
+scripts/lint_pptd.py         structural defect linter for QA
+scripts/icon_catalog.py      embedded vector icon path data (503 icons)
 scripts/charts.py            chart rendering (native + matplotlib fallback)
 tests/                       unit + end-to-end tests
 install.sh                   installs the skill into agent skill directories

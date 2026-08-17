@@ -1,6 +1,6 @@
 ---
 name: HXMPPT
-description: Create, edit, replicate, read, and export presentations. For every PPT task, the default deliverables are BOTH (1) a self-contained PPTD project folder containing the .pptd manifest plus pages/media dependencies and (2) a locally generated .pptx with fade slide transitions. PPTD is the editable YAML DSL; PPTX export runs locally through python-pptx (no Kimi public editor, no browser, no Node.js). Follows a draft-first workflow: one round of questions, generate the full draft in one pass, then a MANDATORY human review gate before any final QA or polish — the human judges the direction first, so a wrong direction is caught cheaply. Use for any presentation, PowerPoint, PPT/PPTX, slide deck, PPTD, infographic, or poster task unless the user explicitly requests another format. Deliver with normal local file/folder links using absolute paths.
+description: Create, edit, replicate, read, and export presentations. For every PPT task, the default deliverables are BOTH (1) a self-contained PPTD project folder containing the .pptd manifest plus pages/media dependencies and (2) a locally generated .pptx with fade slide transitions. PPTD is the editable YAML DSL; PPTX export runs locally through python-pptx (no Kimi public editor, no browser, no Node.js). Follows a draft-first workflow: one round of questions, generate the full draft in one pass, then a MANDATORY human review gate before any final QA or polish — the human judges the direction first, so a wrong direction is caught cheaply. Default house style when the user specifies none: 蒙牛风 mengniu-green-gold-training (deep green + matte gold, corporate training flavor). Use for any presentation, PowerPoint, PPT/PPTX, slide deck, PPTD, infographic, or poster task unless the user explicitly requests another format. Deliver with normal local file/folder links using absolute paths.
 ---
 
 ---
@@ -79,7 +79,7 @@ Before generating, first read `reference/pptd.md` to understand the pptd format 
 #### Replicating a PPT
 - Analyze the images to estimate element positions, fonts and sizes, etc., and **replicate 1:1 as closely as possible**.
 - For parts that are difficult to make out, use methods such as grid lines and close-up views to improve understanding.
-- Replicate simple content in the image with elements; icons may be approximated with icons provided by Font Awesome. For content that cannot be approximated with icons or shapes, such as photos and avatars, use tools such as bash or python to crop and split the original image, then add the resulting image elements to the presentation
+- Replicate simple content in the image with elements; icons may be approximated with names from the bundled vector catalog (`reference/icons.md`, 500+ icons). For content that cannot be approximated with icons or shapes, such as photos and avatars, use tools such as bash or python to crop and split the original image, then add the resulting image elements to the presentation
 
 #### Editing a PPT
 - Convert the user's uploaded pptx file to .pptd format with `scripts/import_pptx.py` (best-effort import; review the reported "skipped" warnings — charts/groups/notes are not imported)
@@ -91,7 +91,9 @@ Before generating, first read `reference/pptd.md` to understand the pptd format 
 When generating a PPT, adopt different production approaches for different user [design directions]
 ##### Self-directed design
 1. Read the design guide `reference/slides_categories.md`, and read the scenario document corresponding to the user's query
-2. Produce the presentation based on the above
+2. Read `reference/layout.md` (the 960×540 geometry system: margins, title zone, column grids, card/icon/type/chart size standards, density guardrails) and snap every page's elements to those grids instead of inventing coordinates per page. When a design system or template specifies its own geometry, that wins; layout.md is the default baseline.
+3. **Default house style（蒙牛风）**: unless the user explicitly names another style/preset/template, self-directed decks default to the 蒙牛风 design system — read `reference/design_system/work/mengniu-green-gold-training/design.md` and follow its PART B signature (deep green #00594B + matte gold dual palette, per-page skeleton: brand bar → title → gold takeaway badge → white rounded content card → green icon rail). Its geometry overrides the layout.md baseline where they differ.
+4. Produce the presentation based on the above
 
 #### Generating content in other formats
 - When the user explicitly asks for an infographic, poster, or a highly visual single-page design, read `reference/general-poster.md` and implement it as a single-page or few-page editable PPTD; when the user only asks for an image, still build it with PPTD first, then output the image via screenshot or rendering. Do not load this reference file for ordinary PPT requests.
@@ -100,7 +102,7 @@ When generating a PPT, adopt different production approaches for different user 
 1. Read the general constraints section of the `reference/slides_categories.md` guide, and read the scenario document corresponding to the user's query as the design foundation
 2. Read the specified design system as the presentation style: either the user-provided design scheme, or the matching preset under `reference/design_system/`. Consult `reference/design_system/README.md` for the full catalog — it maps every preset to its recommended file. Some presets exist in two formats (the polished `design.md` "Signature System" and an original `en/*.md` source doc); always prefer the folder's `design.md` when present. It is strictly forbidden to reference or mix in other design styles
 3. Produce the presentation with reference to the above
-4. Do not auto-pick a preset during self-directed design; only use `reference/design_system/` when a preset is explicitly specified
+4. Do not auto-pick an arbitrary preset during self-directed design; the single exception is the default house style 蒙牛风 (`work/mengniu-green-gold-training`), which applies whenever the user has NOT specified any style. Any other preset from `reference/design_system/` is used only when explicitly specified
 
 ##### Using a template
 1. Convert the user's uploaded pptx file into pptd form with `scripts/import_pptx.py` (best-effort import; review the reported "skipped" warnings)
@@ -113,6 +115,21 @@ When generating a PPT, adopt different production approaches for different user 
 - If the user provides a style reference URL, do not only read the text content; refer to and learn from the page's visual effect more to help understand the style
 2. Produce the presentation using the reference file's style characteristics. You are encouraged to reuse illustrations, fonts, font-size hierarchies, elements, etc. from the original pdf/url
 
+##### Data files (CSV / JSON / Excel) → charts
+When the user provides a data file (`.csv` / `.json` / `.xlsx`) or a table of numbers, do not retype the data by hand — convert it with the bundled converter, which infers column semantics and recommends a chart type with its reasoning:
+
+```bash
+python3 <skill-dir>/scripts/data_to_chart.py /abs/path/data.csv --json
+# options: --type bar|line|area|pie|donut|scatter|bubble|radar|waterfall|
+#          heatmap|treemap|sunburst|sankey|candlestick   (force a type)
+#          --title "..."  --x <col>  --y <col1,col2>  --sheet <xlsx sheet>
+#          --max-rows N  --output <file.yaml>
+```
+
+1. Run it once per meaningful table (use `--sheet` for the relevant worksheet). Review the recommended type against what the PAGE needs to argue: comparison → bar, trend → line, proportion → pie/donut, contribution → waterfall, flow → sankey, hierarchy → treemap, density → heatmap. Override with `--type` when the narrative calls for it.
+2. The emitted YAML block is a complete `elementType: chart` element with theme-token colors (`$primary`). Adjust `bounds`/`elementId` to the page layout, then paste it into the `.page` file. Never edit the `data.rows` by hand unless fixing a source error — keep numbers traceable to the file.
+3. XLSX support auto-installs openpyxl on first use (same opt-out `HXMPPT_NO_INSTALL=1` as other optional deps).
+
 ##### Images and Visual Materials
 1. Images are an effective way to enrich a presentation's visual impact. Appropriate images should be used not only on covers and section dividers, but also on body pages to enrich the page, aid understanding, or support decision-making
 2. Images are used to show concrete subjects, explain content, provide evidence, or establish a scene. Logos, icons, decorative textures, and very small thumbnails do not count as substantive imagery.
@@ -121,6 +138,21 @@ When generating a PPT, adopt different production approaches for different user 
 5. After deciding which images are needed, complete image search, generation, and downloading in a batch before designing pages around their proportions. Save images in the `media` directory, keep them clear, and never stretch or distort them.
 6. Analytical, technical, and academic PPTs should use corresponding evidence images when products, experiments, interfaces, cases, or on-site materials are available. Do not reduce every page to text, color blocks, and shapes.
 7. Do not add irrelevant images merely to meet a quantity target. Every image must be directly relevant to the page's conclusion or communication goal.
+
+##### Icons and charts usage (visual richness rules)
+Icons and charts are the two levers that most raise perceived quality; use them deliberately, not as decoration.
+
+**Icons** (`reference/icons.md`, 500+ vector names rendered as editable shapes):
+1. Every card header, KPI block, and section divider gets ONE icon that names its content (an icon is a label, not art). Body sentences generally do not need icons.
+2. Pick names from ONE category family per deck and keep icon sizes within one class per page (see the icon sizing table in `reference/layout.md`: inline 20-24, card header 32-40, KPI 40-48, divider 48-64).
+3. Icon color follows the deck palette (`fill: "$primary"` or one accent per category); monochrome fills only. Never mix emoji, 3D, and outline-style icons on the same page.
+4. Icons must match the word's literal meaning (`rocket` for launch, `chart-trend-up` for growth). When no catalog name fits, use a plain colored shape instead of a wrong icon.
+
+**Charts** (`reference/pptd.md` §Chart, `scripts/data_to_chart.py` for data files):
+1. Any quantitative claim on a page should be backed by a chart or a table — a number floating alone in text is a missed argument. One chart per page unless comparing two views of the same subject.
+2. Match chart type to the message: comparison → bar, trend over time → line, proportion → pie/donut, contribution to a total → waterfall, correlation → scatter, flow → sankey, hierarchy → treemap, density → heatmap. Data shape alone is not enough; the page's argument decides.
+3. Charts carry the insight, side text carries the interpretation: write the conclusion in the page text, keep chart titles short and neutral.
+4. Generate from real data with `scripts/data_to_chart.py` (never retype numbers); verify the rendered result in the QA preview, which sketches bar/line/area/pie/donut/scatter from the actual data.
 
 ##### Content Guidelines
 1. **唯一字体（强制）**：全片只使用**微软雅黑（Microsoft YaHei）**，中文、西文、数字、表格、图表、图标一律如此。不得设置任何其他 `fontFamily`，不得使用 `customFonts`；`reference/design_system/` 里所有设计系统的字体条目一律忽略（详见 `reference/fonts.md`）。渲染器会在导出时强制覆盖为微软雅黑，视觉层级用字号/字重/颜色/字距表达，而不是换字体。
@@ -157,8 +189,15 @@ The human decides the direction; the agent only proposes. Present the draft and 
 
 QA is for **bugs, not taste**. Taste was settled at the human gate. One pass, then ship.
 
-1. Validate the pptd against `reference/pptd.md` (required fields, types, bounds, theme tokens, resource paths) and repair only errors that break rendering.
-2. When the model supports image input, read the overview image and check the pages against this list **once**:
+1. Run the structural linter first — it catches defect classes without eyes:
+
+   ```bash
+   python3 <skill-dir>/scripts/lint_pptd.py /abs/path/project/deck.pptd
+   ```
+
+   Fix every ERROR (out-of-bounds elements, chart data problems, missing images). Review WARNs (text overflow risk, text overlap, low contrast, unknown icons, mixed chart types degrading to images) and fix the clear ones. The linter exits 1 on errors, 0 on warnings.
+2. Validate the pptd against `reference/pptd.md` (required fields, types, bounds, theme tokens, resource paths) and repair only errors that break rendering.
+3. When the model supports image input, read the overview image and check the pages against this list **once**:
    1. 图片是否清晰、不变形（无拉伸、压缩、模糊）
    2. 文字是否压在关键画面（人脸、产品主体、Logo 等）上
    3. 元素坐标是否超出页面边界
@@ -166,10 +205,10 @@ QA is for **bugs, not taste**. Taste was settled at the human gate. One pass, th
    5. 排版是否统一（对齐、间距、字号层级、页边距）
    6. 文字是否可能溢出文本框（文本过长、行距过密、字号过大）
    7. 内容是否被上层元素遮挡
-3. Fix only clear defects found in that pass (overflow, out-of-bounds, missing images, garbled text). **Do not redesign, re-layout, or re-typograph pages the human already approved.** At most 2 targeted fix→re-render rounds; then ship.
-4. The QA renderer is intentionally lightweight: it draws backgrounds, text (including alpha blending), common shapes, images, tables, icon glyphs, and labeled chart placeholder boxes. Chart pixels and complex icon shapes are not replicated — chart correctness is verified in the exported PPTX.
-5. When the model cannot read images, fall back to a structural review (bounds, overflow-prone long text, contrast, density) in one pass, and state that image-based QA was skipped.
-6. `.qa-images/` is an intermediate artifact and may be deleted after delivery.
+4. Fix only clear defects found in that pass (overflow, out-of-bounds, missing images, garbled text). **Do not redesign, re-layout, or re-typograph pages the human already approved.** At most 2 targeted fix→re-render rounds; then ship.
+5. The QA renderer is intentionally lightweight: it draws backgrounds, text (including alpha blending), common shapes, custom SVG-path shapes, images, tables, vector icons, and **data-true chart sketches** for bar/line/area/pie/donut/scatter (real values, real colors). Candlestick/waterfall/heatmap/treemap/sunburst/sankey and mixed-type charts still render as labeled placeholder boxes — verify those in the exported PPTX.
+6. When the model cannot read images, fall back to the linter plus a structural review (bounds, overflow-prone long text, contrast, density) in one pass, and state that image-based QA was skipped.
+7. `.qa-images/` is an intermediate artifact and may be deleted after delivery.
 
 ### step6. PPT output and delivery
 1. Always produce a self-contained project directory. Keep the `.pptd` manifest and every referenced dependency together; never deliver a standalone manifest without its referenced files. Use this layout unless an existing project already has a valid equivalent structure:
@@ -220,7 +259,7 @@ The current PPTX exporter is a self-contained Python renderer; the trade-offs ar
 
 - **Font policy (locked)**: every text run, table cell, native-chart label, and icon glyph is exported as **微软雅黑 (Microsoft YaHei)** — the only font. Any `fontFamily` written in the PPTD is overridden. Font embedding is not supported: viewers without YaHei installed (e.g. macOS without the font) substitute a system font; matplotlib fallback chart images and LaTeX formulas use 微软雅黑 when installed, otherwise the system CJK font.
 - **Charts** are supported. `bar` / `line` / `area` / `scatter` / `bubble` / `pie`(含 donut) / `radar` render as **native editable PowerPoint charts** (single-type, no secondary axis). `candlestick` / `waterfall` / `heatmap` / `treemap` / `sunburst` / `sankey` and mixed-type combos (e.g. bar+line) render as **static images** via matplotlib (auto-installed on demand; un-editable). When matplotlib cannot be installed, those charts are skipped with a clear warning. Advanced chart options (secondary axes, per-point gradients, stream stack shaping, spokeAxis styling) are approximated, and the exporter prints one warning line listing which fields were not fully honored.
-- **Icons** (`elementType: icon`) render as monochrome Unicode glyphs that respect the fill color for ~100 common icon names; unmapped names fall back to a rounded-rectangle placeholder with a warning. Font Awesome glyph files are not bundled.
+- **Icons** (`elementType: icon`) render as **native editable vector shapes** from a bundled catalog of 500+ names (`reference/icons.md`, Material Design Icons / Apache 2.0, embedded offline). Fill/border/shadow/opacity are honored and the aspect ratio is always preserved. Optional `fas:`/`far:`/`mdi:` style prefixes are stripped, and common Font Awesome names resolve through an alias map. Names outside the catalog fall back to a legacy Unicode glyph for ~100 common names, then to a rounded-rectangle placeholder with a warning.
 - **Custom shape paths** (`shapeName: custom`) are approximated as polylines with dense sampling of lines, cubic/quadratic Bezier curves, and elliptical arcs (16–24 points per segment). Good for logos and decorative shapes, but not pixel-faithful for extreme precision work.
 - **Image cropShape** on `image` elements supports `roundRect` / `ellipse` / `rect`; a `custom` clip path falls back to a rectangle with a warning.
 - **Element animations** (`page.animations`) are not translated into PPTX animation XML; the exporter prints a warning per page. The slide-level fade transition still applies.

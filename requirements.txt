@@ -13,3 +13,5 @@ pillow>=9.0
 # Optional: required only for exotic chart types (candlestick/waterfall/
 # heatmap/treemap/sunburst/sankey, mixed combos) and LaTeX formulas.
 matplotlib>=3.5
+# Optional: required only for .xlsx input in scripts/data_to_chart.py.
+openpyxl>=3.0

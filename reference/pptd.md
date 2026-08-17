@@ -905,15 +905,23 @@ interface Icon extends ElementBase {
 }
 ```
 
-**iconName format:** `style:name`, using the Font Awesome 7.x free icon library.
+**iconName format:** `style:name` or a bare `name`. The renderer ships a bundled
+catalog of **500+ vector icons** (Material Design Icons, Apache 2.0, embedded as
+path data — no network access at render time). Every catalog icon is exported as
+a **native, editable PowerPoint shape**: fill/border/shadow/opacity are honored,
+and the aspect ratio is always preserved (the icon is centered inside `bounds`,
+never stretched). An optional style prefix (`fas` / `far` / `mdi` …) is stripped
+before lookup; common Font Awesome names (e.g. `fas:house`, `fas:magnifying-glass`)
+resolve through an alias map.
 
-| Prefix | Style | Example |
-|------|------|------|
-| `fas` | Solid (most common) | `fas:house` |
-| `far` | Regular | `far:heart` |
-| `fab` | Brands | `fab:github` |
+**The full catalog is listed in `reference/icons.md`** — pick names from there
+when authoring pages. Categories include arrows/navigation, actions/UI, status,
+communication, business/finance, growth, people, tech/development, media/files,
+time/calendar, nature/weather, transport, industry, education/science, health,
+home/life, and security.
 
-Icon search: https://fontawesome.com/search?ic=free-collection
+Fallback chain for a name that is NOT in the catalog: a legacy Unicode glyph for
+~100 common names → rounded-rectangle placeholder with a warning.
 
 **Example:**
 
@@ -921,7 +929,7 @@ Icon search: https://fontawesome.com/search?ic=free-collection
 - elementId: icon-1
   elementType: icon
   bounds: [100, 100, 48, 48]
-  iconName: "fas:lightbulb"
+  iconName: "lightbulb"      # or "mdi:lightbulb" / "fas:lightbulb"
   fill: {type: solid, color: "$primary"}
 ```
 

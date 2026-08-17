@@ -2,3 +2,4 @@ __pycache__/
 *.pyc
 .qa-images/
 .DS_Store
+.zcode/

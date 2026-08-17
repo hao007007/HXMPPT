@@ -1,6 +1,6 @@
 # Design System Catalog
 
-This directory holds **44 preset design systems** in two formats:
+This directory holds **45 preset design systems** in two formats:
 
 1. **`<category>/<name>/design.md`** — the polished "Signature System" format (PART A baseline + PART B signature). **Always prefer this file.**
 2. **`<NN_category>/<NN>/en/<name>.md`** — the original source doc in the older "STYLE DESIGN SYSTEM" format. Read it only when the preset has no `design.md` yet, or as background material.
@@ -45,6 +45,7 @@ Never mix styles from multiple presets; pick exactly one. When a preset exists i
 
 ## work
 
+- **mengniu-green-gold-training**（蒙牛风，**用户默认风格：未指定风格时一律使用**） → `reference/design_system/work/mengniu-green-gold-training/design.md`
 - **blue-flame-brand** → `reference/design_system/work/blue-flame-brand/design.md`
 - **electric-violet-business** → `reference/design_system/work/electric-violet-business/design.md`
 - **moon-white-imagery** → `reference/design_system/work/moon-white-imagery/design.md` (source: `reference/design_system/03_work/05/en/moon-white-imagery.md`)

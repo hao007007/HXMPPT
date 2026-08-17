@@ -409,8 +409,9 @@ elements:
             with zipfile.ZipFile(output) as archive:
                 slide_xml = archive.read("ppt/slides/slide1.xml").decode("utf-8")
                 self.assertIn('<a:alpha val="50196"/>', slide_xml)
-                self.assertIn("<a:custGeom>", slide_xml)
-                self.assertIn("\u2665", slide_xml)  # icon glyph
+                # bezier custom shape + vector heart icon both render as custGeom
+                self.assertEqual(slide_xml.count("<a:custGeom>"), 2)
+                self.assertIn("DC2626", slide_xml)  # icon fill color applied
                 chart_names = [
                     n for n in archive.namelist() if n.startswith("ppt/charts/chart")
                 ]
@@ -1275,6 +1276,150 @@ elements:
             # East Asian typeface set on both runs and chart fonts.
             self.assertIn("<a:ea", slide_xml)
             self.assertIn("<c:ea", chart_xml)
+
+
+class LineBreakRenderTests(unittest.TestCase):
+    def test_br_inside_styled_paragraph_exports(self):
+        """Regression: <br> inside a styled <p> used to crash with
+        'CT_RegularTextRun has no attribute add_break'."""
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            pages = root / "pages"
+            pages.mkdir()
+            (root / "deck.pptd").write_text(
+                "version: v2\ntitle: t\nsize: [960, 540]\npages:\n  - pages/01.page\n"
+            )
+            (pages / "01.page").write_text(
+                """pageType: content
+elements:
+  - elementId: t1
+    elementType: text
+    bounds: [48, 40, 500, 120]
+    content:
+      fontSize: 15
+      text: '<p style="font-size:15px;color:#2E3432">· 第一条<br/>· 第二条<br/>· 第三条</p>'
+"""
+            )
+            output = root / "out.pptx"
+            MODULE.export_pptx(root, output, transition="fade", embed_fonts=False)
+            with zipfile.ZipFile(output) as archive:
+                slide_xml = archive.read("ppt/slides/slide1.xml").decode("utf-8")
+            self.assertIn("<a:br/>", slide_xml)
+            self.assertIn("第一条", slide_xml)
+
+
+class IconShapeTests(unittest.TestCase):
+    """Vector icon catalog: resolution, rendering, and the fallback chain."""
+
+    def _export_icon_deck(self, icon_name: str, bounds: str = "[100, 100, 48, 48]") -> str:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            pages = root / "pages"
+            pages.mkdir()
+            (root / "deck.pptd").write_text(
+                "version: v2\ntitle: icons\nsize: [960, 540]\n"
+                "pages:\n  - pages/01.page\n"
+            )
+            (pages / "01.page").write_text(
+                f"""pageType: content
+elements:
+  - elementId: ic
+    elementType: icon
+    bounds: {bounds}
+    iconName: "{icon_name}"
+    fill: {{type: solid, color: "#DC2626"}}
+"""
+            )
+            output = root / "out.pptx"
+            MODULE.export_pptx(root, output, transition="fade", embed_fonts=False)
+            with zipfile.ZipFile(output) as archive:
+                return archive.read("ppt/slides/slide1.xml").decode("utf-8")
+
+    def test_resolve_icon_name(self):
+        self.assertEqual(MODULE.resolve_icon_name("rocket"), "rocket")
+        self.assertEqual(MODULE.resolve_icon_name("mdi:rocket"), "rocket")
+        self.assertEqual(MODULE.resolve_icon_name("fas:heart"), "heart")
+        self.assertEqual(MODULE.resolve_icon_name("magnifying-glass"), "magnify")
+        self.assertIsNone(MODULE.resolve_icon_name("definitely-not-an-icon"))
+
+    def test_catalog_integrity(self):
+        for target in MODULE.ICON_ALIASES.values():
+            self.assertIn(target, MODULE.ICONS)
+        self.assertGreater(len(MODULE.ICONS), 400)
+        for name, (vw, vh, path) in MODULE.ICONS.items():
+            self.assertGreater(vw, 0)
+            self.assertGreater(vh, 0)
+            self.assertTrue(path.strip().startswith(("M", "m"))), name
+
+    def test_catalog_icon_renders_as_vector_shape(self):
+        slide_xml = self._export_icon_deck("rocket")
+        self.assertIn("<a:custGeom>", slide_xml)
+        self.assertIn("DC2626", slide_xml)  # requested fill color applied
+
+    def test_fa_prefix_and_alias_resolution(self):
+        slide_xml = self._export_icon_deck("fas:trash")
+        self.assertIn("<a:custGeom>", slide_xml)
+        slide_xml = self._export_icon_deck("far:chart-bar")
+        self.assertIn("<a:custGeom>", slide_xml)
+
+    def test_aspect_ratio_preserved_on_non_square_bounds(self):
+        # 96x48 box with a square 24x24 viewBox: uniform scale (min ratio) = 2,
+        # so the shape extent must equal the icon's INK bbox scaled by 2 —
+        # never the full (stretched) bounds.
+        from pptx import Presentation
+
+        vw, vh, path = MODULE.ICONS["rocket"]
+        points = [p for sp in MODULE._sample_svg_path(path) for p in sp["points"]]
+        xs = [p[0] for p in points]
+        ys = [p[1] for p in points]
+        ink_w = max(xs) - min(xs)
+        ink_h = max(ys) - min(ys)
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            pages = root / "pages"
+            pages.mkdir()
+            (root / "deck.pptd").write_text(
+                "version: v2\ntitle: t\nsize: [960, 540]\npages:\n  - pages/01.page\n"
+            )
+            (pages / "01.page").write_text(
+                """pageType: content
+elements:
+  - elementId: ic
+    elementType: icon
+    bounds: [100, 100, 96, 48]
+    iconName: rocket
+    fill: {type: solid, color: "#DC2626"}
+"""
+            )
+            output = root / "out.pptx"
+            MODULE.export_pptx(root, output, transition="fade", embed_fonts=False)
+            shapes = list(Presentation(str(output)).slides[0].shapes)
+            icons = [
+                s for s in shapes
+                if s._element.find(".//{http://schemas.openxmlformats.org/drawingml/2006/main}custGeom") is not None
+            ]
+            self.assertEqual(len(icons), 1)
+            icon = icons[0]
+            self.assertAlmostEqual(icon.width, ink_w * 2 * 12700, delta=254)
+            self.assertAlmostEqual(icon.height, ink_h * 2 * 12700, delta=254)
+            self.assertNotEqual(icon.width, 96 * 12700)  # not stretched to bounds
+            self.assertNotEqual(icon.height, 48 * 12700)
+
+    def test_wide_icon_fills_wide_bounds(self):
+        # wide MDI icons (non-square viewBox) still center correctly
+        slide_xml = self._export_icon_deck("chart-timeline", bounds="[100, 100, 80, 80]")
+        self.assertIn("<a:custGeom>", slide_xml)
+
+    def test_unmapped_name_renders_placeholder(self):
+        slide_xml = self._export_icon_deck("definitely-not-an-icon")
+        self.assertIn('prst="roundRect"', slide_xml)
+        self.assertNotIn("<a:custGeom>", slide_xml)
+
+    def test_glyph_only_name_falls_back_to_unicode(self):
+        # "pi" exists in the legacy glyph map but not in the vector catalog
+        slide_xml = self._export_icon_deck("pi")
+        self.assertIn("\u03C0", slide_xml)
+        self.assertNotIn("<a:custGeom>", slide_xml)
 
 
 if __name__ == "__main__":

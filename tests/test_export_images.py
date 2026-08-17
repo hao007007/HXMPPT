@@ -68,5 +68,185 @@ class EndToEndRenderTests(unittest.TestCase):
             self.assertTrue((output / "pages" / "1.jpeg").is_file())
 
 
+class ChartSketchPreviewTests(unittest.TestCase):
+    """The QA preview draws data-true sketches for the common chart types."""
+
+    def _render_page_with(self, chart_yaml: str):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            pages = root / "pages"
+            pages.mkdir()
+            (root / "deck.pptd").write_text(
+                "version: v2\ntitle: t\nsize: [960, 540]\n"
+                "theme:\n  colors:\n    primary: \"#2563EB\"\n"
+                "pages:\n  - pages/01.page\n"
+            )
+            (pages / "01.page").write_text(
+                "pageType: content\nelements:\n" + chart_yaml, encoding="utf-8"
+            )
+            output = root / "qa"
+            MODULE.export_images(root, output, force=True)
+            from PIL import Image
+
+            return Image.open(output / "pages" / "1.jpeg").convert("RGB")
+
+    def _count_near(self, image, region, target, tol=60):
+        width, height = image.size
+        scale_x, scale_y = width / 960.0, height / 540.0
+        x, y, w, h = region
+        count = 0
+        for px in range(int(x * scale_x), int((x + w) * scale_x)):
+            for py in range(int(y * scale_y), int((y + h) * scale_y)):
+                r, g, b = image.getpixel((px, py))
+                if abs(r - target[0]) <= tol and abs(g - target[1]) <= tol and abs(b - target[2]) <= tol:
+                    count += 1
+        return count
+
+    def test_bar_chart_sketch_draws_series_colors(self):
+        image = self._render_page_with(
+            """  - elementId: c1
+    elementType: chart
+    bounds: [100, 100, 400, 300]
+    data:
+      cols: [q, a, b]
+      rows:
+        - [Q1, 10, 20]
+        - [Q2, 14, 18]
+    series:
+      - type: bar
+        encode: {x: q, y: a}
+        fill: "$primary"
+      - type: bar
+        encode: {x: q, y: b}
+        fill: "#DC2626"
+"""
+        )
+        self.assertGreater(self._count_near(image, (100, 100, 400, 300), (37, 99, 235)), 300)
+        self.assertGreater(self._count_near(image, (100, 100, 400, 300), (220, 38, 38)), 300)
+
+    def test_pie_donut_sketch_punches_hole(self):
+        image = self._render_page_with(
+            """  - elementId: c1
+    elementType: chart
+    bounds: [100, 100, 300, 300]
+    data:
+      cols: [k, v]
+      rows:
+        - [A, 60]
+        - [B, 40]
+    series:
+      - type: pie
+        encode: {category: k, value: v}
+        innerRadius: 0.55
+"""
+        )
+        # slices drawn around the rim
+        self.assertGreater(
+            self._count_near(image, (100, 100, 300, 300), (69, 123, 220))
+            + self._count_near(image, (100, 100, 300, 300), (224, 98, 98)),
+            200,
+        )
+        # the hole shows the chart frame background
+        width, height = image.size
+        cx, cy = int(250 * width / 960), int(250 * height / 540)
+        self.assertEqual(image.getpixel((cx, cy)), (247, 248, 250))
+
+    def test_mixed_series_falls_back_to_placeholder(self):
+        image = self._render_page_with(
+            """  - elementId: c1
+    elementType: chart
+    bounds: [100, 100, 400, 300]
+    title: mixed
+    data:
+      cols: [q, a, b]
+      rows:
+        - [Q1, 10, 3]
+    series:
+      - type: bar
+        encode: {x: q, y: a}
+      - type: line
+        encode: {x: q, y: b}
+"""
+        )
+        # placeholder frame fill covers the whole chart box
+        width, height = image.size
+        px = image.getpixel((int(120 * width / 960), int(280 * height / 540)))
+        self.assertEqual(px, (247, 248, 250))
+
+
+class VectorIconPreviewTests(unittest.TestCase):
+    def _render_deck(self, page_yaml: str):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            pages = root / "pages"
+            pages.mkdir()
+            (root / "deck.pptd").write_text(
+                "version: v2\ntitle: t\nsize: [960, 540]\n"
+                "theme:\n  colors:\n    primary: \"#2563EB\"\n"
+                "pages:\n  - pages/01.page\n"
+            )
+            (pages / "01.page").write_text(page_yaml)
+            output = root / "qa"
+            MODULE.export_images(root, output, force=True)
+            from PIL import Image
+
+            return Image.open(output / "pages" / "1.jpeg").convert("RGB")
+
+    def _count_color(self, image, region, target, tol=30):
+        width, height = image.size
+        scale_x, scale_y = width / 960.0, height / 540.0
+        x, y, w, h = region
+        count = 0
+        for px in range(int(x * scale_x), int((x + w) * scale_x)):
+            for py in range(int(y * scale_y), int((y + h) * scale_y)):
+                r, g, b = image.getpixel((px, py))
+                if abs(r - target[0]) <= tol and abs(g - target[1]) <= tol and abs(b - target[2]) <= tol:
+                    count += 1
+        return count
+
+    def test_catalog_icon_drawn_in_requested_color(self):
+        image = self._render_deck(
+            """pageType: content
+elements:
+  - elementId: bg
+    elementType: shape
+    bounds: [0, 0, 960, 540]
+    shapeName: rect
+    fill: {type: solid, color: "#F8FAFC"}
+  - elementId: ic
+    elementType: icon
+    bounds: [100, 100, 56, 56]
+    iconName: rocket
+    fill: {type: solid, color: "$primary"}
+"""
+        )
+        # regression guard: RGBColor is a tuple, not an int — the silhouette
+        # compositor used to crash with int() on it
+        self.assertGreater(self._count_color(image, (100, 100, 56, 56), (37, 99, 235)), 50)
+
+    def test_hollow_custom_shape_draws_as_ring(self):
+        image = self._render_deck(
+            """pageType: content
+elements:
+  - elementId: bg
+    elementType: shape
+    bounds: [0, 0, 960, 540]
+    shapeName: rect
+    fill: {type: solid, color: "#F8FAFC"}
+  - elementId: ring
+    elementType: shape
+    bounds: [100, 100, 90, 90]
+    shapeName: custom
+    viewBox: [100, 100]
+    path: "M10,90 C10,10 90,10 90,90 Z M30,70 C30,35 70,35 70,70 Z"
+    fill: {type: solid, color: "#DB2777"}
+"""
+        )
+        ring_pixels = self._count_color(image, (100, 100, 90, 90), (219, 39, 119))
+        center = self._count_color(image, (135, 135, 20, 20), (248, 250, 252))
+        self.assertGreater(ring_pixels, 100)  # contour ink present
+        self.assertGreater(center, 300)  # hollow center shows the background
+
+
 if __name__ == "__main__":
     unittest.main()
