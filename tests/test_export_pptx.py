@@ -1439,6 +1439,94 @@ elements:
         self.assertIn('<c:period val="2"/>', xml)
 
 
+class DenseLayoutTests(unittest.TestCase):
+    """Dense-page features: padding/cellPadding insets, fit:shrink."""
+
+    def _export_page(self, page_yaml: str) -> str:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            pages = root / "pages"
+            pages.mkdir()
+            (root / "deck.pptd").write_text(
+                "version: v2\ntitle: t\nsize: [960, 540]\npages:\n  - pages/01.page\n"
+            )
+            (pages / "01.page").write_text(page_yaml)
+            output = root / "out.pptx"
+            MODULE.export_pptx(root, output, transition="fade", embed_fonts=False)
+            with zipfile.ZipFile(output) as archive:
+                return archive.read("ppt/slides/slide1.xml").decode("utf-8")
+
+    def test_text_padding_writes_insets(self):
+        xml = self._export_page(
+            """pageType: content
+elements:
+  - elementId: t1
+    elementType: text
+    bounds: [32, 108, 448, 60]
+    content:
+      text: 高密正文
+      fontSize: 11
+      padding: [4, 8, 4, 8]
+"""
+        )
+        self.assertIn('lIns="101600"', xml)   # 8pt
+        self.assertIn('rIns="101600"', xml)
+        self.assertIn('tIns="50800"', xml)    # 4pt
+        self.assertIn('bIns="50800"', xml)
+
+    def test_table_cell_padding_applies_to_all_cells(self):
+        xml = self._export_page(
+            """pageType: content
+elements:
+  - elementId: tbl
+    elementType: table
+    bounds: [32, 156, 896, 240]
+    cellPadding: [2, 4, 2, 4]
+    columnWidths: [1, 1]
+    rows:
+      - [{text: 表头A, bold: true}, {text: 表头B, bold: true}]
+      - [{text: 数据1}, {text: 数据2}]
+"""
+        )
+        # 2pt top/bottom, 4pt left/right on every cell (4 cells)
+        self.assertEqual(xml.count('tIns="25400"'), 4)
+        self.assertEqual(xml.count('lIns="50800"'), 4)
+
+    def test_fit_shrink_scales_overflowing_text(self):
+        xml = self._export_page(
+            """pageType: content
+elements:
+  - elementId: t1
+    elementType: text
+    bounds: [32, 108, 300, 40]
+    content:
+      text: 这是一段明显超过文本框容量的长文本用来验证自动缩字功能会按比例缩小全部字号直到放得下为止不再溢出
+      fontSize: 14
+      fit: shrink
+"""
+        )
+        # the original 14pt (sz=1400) must be scaled down…
+        self.assertNotIn('sz="1400"', xml)
+        # …and normAutofit written so PowerPoint keeps fitting on edit
+        self.assertIn("<a:normAutofit", xml)
+
+    def test_fit_shrink_keeps_fitting_text_untouched(self):
+        xml = self._export_page(
+            """pageType: content
+elements:
+  - elementId: t1
+    elementType: text
+    bounds: [32, 108, 300, 40]
+    content:
+      text: 短文本
+      fontSize: 14
+      fit: shrink
+"""
+        )
+        self.assertIn('sz="1400"', xml)
+        self.assertNotIn("<a:normAutofit", xml)
+
+
 class ReflectionAndPaletteTests(unittest.TestCase):
     def _export_parts(self, page_yaml: str, theme_yaml: str = "") -> dict:
         with tempfile.TemporaryDirectory() as name:

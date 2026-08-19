@@ -588,6 +588,8 @@ interface TextContent {
   wrap?: boolean;                              // default: true; when false, no wrapping, and the part beyond bounds.width overflows the element boundary; explicitly setting false is recommended for single-line text
   align?: Alignment;                           // default: ["left", "top"]
   columns?: number;                         // default: 1; text columns, >= 2 flows text into columns
+  padding?: number | number[];               // default: PowerPoint insets; text-frame padding in px — number | [v,h] | [t,h,b] | [t,r,b,l]; dense layout: [4,8,4,8]
+  fit?: "shrink";                            // default: none; "shrink" auto-scales the text down (min 50%) when it overflows the frame and writes normAutofit
 
   // —— Visual decoration (unset = not applied) ——
   gradient?: GradientFill;                     // text gradient (applied to the text itself)
@@ -997,6 +999,7 @@ Fallback chain for a name that is NOT in the catalog: a legacy Unicode glyph for
 interface Table extends ElementBase {
   elementType: "table";
   columnWidths: number[];              // array of column-width ratios (not px; relative to the bounds width)
+  cellPadding?: number | number[];      // default: PowerPoint insets; padding applied to every cell (a cell's own content.padding wins); dense tables: [2,4,2,4]
   rowHeights: number[];                // array of row-height ratios (not px; relative to the bounds height)
   rows: Cell[][];                      // 2-D array; merged regions are declared with rowSpan/colSpan, occupied positions are skipped in the array
   style?: string | TableStyleConfig;   // references theme.tableStyles, written as "$key" (e.g. "$default"), or an inline TableStyleConfig object

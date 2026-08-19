@@ -2,6 +2,26 @@
 
 All notable changes to the HXMPPT skill are documented here.
 
+## [2.9.0-branch] - dense MECHANISMS only (feature/dense-mechanisms)
+
+Renderer/lint mechanisms salvaged from the rejected feature/dense-pages
+exploration; no density presets or reference docs — visuals stay with
+layout.md / design systems.
+
+- **Renderer: `padding` / `cellPadding`** — explicit text-frame and table-cell
+  insets (PowerPoint's fat defaults: 7.2pt l/r + 3.6pt t/b are the density
+  killer). Accepts number | [v,h] | [t,h,b] | [t,r,b,l]; table-level
+  cellPadding applies to all cells, per-cell padding wins.
+- **Renderer: `fit: shrink`** — measures parsed runs (per-run sizes, actual
+  line heights, CJK-aware widths) and scales the whole text down (min 50%)
+  when it cannot fit the frame, also writing `a:normAutofit` so PowerPoint
+  keeps auto-fitting on later edits. For uncontrolled-length text (AI
+  summaries, verbatim quotes), not titles.
+- **lint**: overflow estimation is now line-height aware (honors declared
+  lineHeight instead of fixed 1.3), so dense 1.15-1.25 line heights no
+  longer over-warn.
+- Tests: 164 → 169.
+
 ## [2.8.0] - visual-effects upgrade (gradients, effects, native combos)
 
 Element animations remain intentionally NOT implemented (user policy).

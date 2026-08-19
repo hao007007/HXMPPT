@@ -1233,6 +1233,73 @@ def _set_paragraph_margins(
         pass
 
 
+_CJK_CHAR_RE = re.compile(r"[\u3000-\u9fff\uff00-\uffef]")
+
+
+def _resolve_padding(padding: Any) -> Optional[Tuple[float, float, float, float]]:
+    """PPTD padding (pt) -> (top, right, bottom, left).
+
+    Accepts a number (all sides), [v, h], [t, h, b], or [t, r, b, l].
+    """
+    if isinstance(padding, (int, float)):
+        value = float(padding)
+        return (value, value, value, value)
+    if isinstance(padding, (list, tuple)):
+        nums = [float(v) for v in padding if isinstance(v, (int, float))]
+        if len(nums) == 4:
+            t, r, b, l = nums
+            return (t, r, b, l)
+        if len(nums) == 3:
+            t, h, b = nums
+            return (t, h, b, h)
+        if len(nums) == 2:
+            v, h = nums
+            return (v, h, v, h)
+        if len(nums) == 1:
+            return (nums[0], nums[0], nums[0], nums[0])
+    return None
+
+
+def _measure_paragraphs_height(
+    paragraphs: List[Dict[str, Any]],
+    default_size: float,
+    default_line_height: float,
+    usable_width: float,
+) -> float:
+    """Conservative rendered-height estimate of parsed rich-text paragraphs.
+
+    Width is measured per run (run-level fontSize honored); each paragraph's
+    line height uses the paragraph's tallest run, which slightly
+    over-estimates — exactly what a shrink-to-fit pass wants.
+    """
+    total = 0.0
+    for para in paragraphs:
+        attrs = para.get("attrs", {})
+        line_height = float(attrs.get("lineHeight") or default_line_height)
+        runs = para.get("runs") or [{"text": ""}]
+        segments: List[Tuple[float, float]] = []  # (max_size, em-width)
+        cur_em, cur_size = 0.0, 0.0
+        for run in runs:
+            text = run.get("text", "")
+            size = float(run.get("fontSize") or default_size)
+            if text == "\x0b":
+                segments.append((cur_size or size, cur_em))
+                cur_em, cur_size = 0.0, 0.0
+                continue
+            cur_size = max(cur_size, size)
+            for ch in text:
+                cur_em += 1.0 if _CJK_CHAR_RE.match(ch) else 0.55
+        segments.append((cur_size or default_size, cur_em))
+        para_lines = 0
+        para_size = 0.0
+        for size, em in segments:
+            capacity = max(1.0, usable_width / size)
+            para_lines += max(1, math.ceil(em / capacity)) if em > 0 else 1
+            para_size = max(para_size, size)
+        total += para_lines * para_size * line_height
+    return total
+
+
 def render_text_frame(
     text_frame: Any,
     content: Dict[str, Any],
@@ -1246,9 +1313,9 @@ def render_text_frame(
 
     text_frame.word_wrap = bool(content.get("wrap", True))
     text_frame.vertical_anchor = _anchor_map(vertical)
+    body_pr = text_frame._txBody.find(qn("a:bodyPr"))
     if content.get("textDirection") == "vertical":
         try:
-            body_pr = text_frame._txBody.find(qn("a:bodyPr"))
             if body_pr is not None:
                 body_pr.set("vert", "eaVert")
         except Exception:
@@ -1256,13 +1323,61 @@ def render_text_frame(
     columns = content.get("columns")
     if isinstance(columns, (int, float)) and int(columns) >= 2:
         try:
-            body_pr = text_frame._txBody.find(qn("a:bodyPr"))
             if body_pr is not None:
                 body_pr.set("numCol", str(int(columns)))
         except Exception:
             pass
 
+    # Dense layout support: explicit insets (PowerPoint defaults are a fat
+    # 7.2pt left/right + 3.6pt top/bottom, which destroys tight tables/cards).
+    padding = _resolve_padding(content.get("padding"))
+    if padding is not None and body_pr is not None:
+        top, right, bottom, left = padding
+        body_pr.set("tIns", str(int(top * 12700)))
+        body_pr.set("rIns", str(int(right * 12700)))
+        body_pr.set("bIns", str(int(bottom * 12700)))
+        body_pr.set("lIns", str(int(left * 12700)))
+
     paragraphs = RichTextParser().parse(content.get("text", ""))
+
+    # fit: shrink — scale the whole text down (min 50%) when it cannot fit
+    # the frame, and write normAutofit so PowerPoint keeps auto-fitting on
+    # later edits. The estimate honors run sizes and actual line heights.
+    if content.get("fit") == "shrink":
+        try:
+            frame_height = float(text_frame._parent.height) / 12700.0
+            frame_width = float(text_frame._parent.width) / 12700.0
+        except Exception:
+            frame_height = frame_width = None
+        if frame_height and frame_width:
+            pad_v = (padding[0] + padding[2]) if padding else 7.2
+            pad_h = (padding[1] + padding[3]) if padding else 14.4
+            available_h = frame_height - pad_v - 1.0
+            usable_w = frame_width - pad_h - 2.0
+            default_size = float(style.get("fontSize") or 0) or 14.0
+            default_line_height = float(style.get("lineHeight") or 1.3)
+            needed = _measure_paragraphs_height(
+                paragraphs, default_size, default_line_height, usable_w
+            )
+            if needed > available_h > 0:
+                factor = max(0.5, available_h / needed)
+                style["fontSize"] = round(default_size * factor, 1)
+                for para in paragraphs:
+                    for run in para.get("runs") or []:
+                        if run.get("fontSize"):
+                            run["fontSize"] = round(float(run["fontSize"]) * factor, 1)
+                try:
+                    from lxml import etree
+
+                    if body_pr is not None:
+                        for existing in body_pr.findall(qn("a:normAutofit")):
+                            body_pr.remove(existing)
+                        autofit = etree.SubElement(body_pr, qn("a:normAutofit"))
+                        autofit.set("fontScale", str(int(round(factor * 100000))))
+                        autofit.set("lnSpcReduction", "0")
+                except Exception:
+                    pass
+
     for index, para in enumerate(paragraphs):
         paragraph = text_frame.paragraphs[0] if index == 0 else text_frame.add_paragraph()
 
@@ -2485,6 +2600,9 @@ def render_table_element(
             if border is not None:
                 _cell_border(cell, border, theme)
 
+            cell_padding = el.get("cellPadding")
+            if cell_padding is not None and "padding" not in content:
+                content["padding"] = cell_padding
             render_text_frame(cell.text_frame, content, theme)
 
             row_span = content.get("rowSpan")

@@ -88,6 +88,21 @@ elements:
         )
         self.assertEqual(result["issues"], [])
 
+    def test_tight_line_height_reduces_estimate(self):
+        """Dense pages declare lineHeight 1.2; the estimator must honor it
+        instead of assuming the presentation-default 1.3."""
+        base = """pageType: content
+elements:
+  - elementId: d
+    elementType: text
+    bounds: [32, 108, 300, 92]
+    content: {text: %s, fontSize: 11, lineHeight: 1.2}
+"""
+        # same text: with lineHeight 1.2 it fits 92px; at the old fixed 1.3 it would warn
+        text = "两行文字两行文字两行文字两行文字两行文字"
+        result = self._lint(base % text)
+        self.assertEqual(result["issues"], [])
+
     def test_kpi_big_number_with_small_caption_not_flagged(self):
         """The standard KPI pattern (big number + inline-styled caption)
         must be measured per paragraph, not at the largest font size."""

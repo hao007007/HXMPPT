@@ -138,6 +138,10 @@ def estimate_text_height(el: Dict[str, Any], theme: Dict[str, Any]) -> Optional[
     resolved = resolve_text_style(content, theme)
     style = resolved if isinstance(resolved, dict) else {}
     default_size = float(content.get("fontSize") or 0) or float(style.get("fontSize") or 0) or 14.0
+    # Dense pages use explicit tighter line heights (e.g. 1.15-1.25); honor
+    # them instead of assuming the presentation-default 1.3.
+    line_factor = float(content.get("lineHeight") or style.get("lineHeight") or 1.3)
+    line_factor = max(1.0, min(3.0, line_factor))
     raw = content.get("text", "")
     if not isinstance(raw, str):
         raw = "" if raw is None else str(raw)
@@ -149,7 +153,7 @@ def estimate_text_height(el: Dict[str, Any], theme: Dict[str, Any]) -> Optional[
         font_size = inline_size or default_size
         capacity = max(1.0, usable / font_size)
         lines = max(1, math.ceil(_text_em_width(paragraph) / capacity))
-        total += lines * font_size * 1.3
+        total += lines * font_size * line_factor
     return total + 6.0
 
 
