@@ -248,5 +248,174 @@ elements:
         self.assertGreater(center, 300)  # hollow center shows the background
 
 
+class ShapeFillStrokeTests(unittest.TestCase):
+    """Placeholder shapes must stay invisible; rounded fills must not spill."""
+
+    def _render_deck(self, page_yaml: str):
+        try:
+            MODULE.ensure_pillow()
+        except MODULE.ExportError:
+            self.skipTest("Pillow is not available")
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            pages = root / "pages"
+            pages.mkdir()
+            (root / "deck.pptd").write_text(
+                "version: v2\ntitle: t\nsize: [960, 540]\n"
+                "pages:\n  - pages/01.page\n"
+            )
+            (pages / "01.page").write_text(page_yaml)
+            output = root / "qa"
+            MODULE.export_images(root, output, force=True)
+            from PIL import Image
+
+            return Image.open(output / "pages" / "1.jpeg").convert("RGB")
+
+    def _count_near(self, image, region, target, tol):
+        width, height = image.size
+        scale_x, scale_y = width / 960.0, height / 540.0
+        x, y, w, h = region
+        count = 0
+        for px in range(int(x * scale_x), int((x + w) * scale_x)):
+            for py in range(int(y * scale_y), int((y + h) * scale_y)):
+                r, g, b = image.getpixel((px, py))
+                if abs(r - target[0]) <= tol and abs(g - target[1]) <= tol and abs(b - target[2]) <= tol:
+                    count += 1
+        return count
+
+    def test_empty_placeholder_shape_draws_nothing(self):
+        # Regression: Pillow strokes a white 1px border for
+        # rectangle(fill=None, outline=None), so PPTD placeholder shapes
+        # (no fill, no border) used to print ghost frames over the page.
+        image = self._render_deck(
+            """pageType: content
+elements:
+  - elementId: bg
+    elementType: shape
+    bounds: [0, 0, 960, 540]
+    shapeName: rect
+    fill: {type: solid, color: "#1E1E3C"}
+  - elementId: ghost
+    elementType: shape
+    bounds: [100, 100, 200, 60]
+    shapeName: rect
+"""
+        )
+        white_pixels = self._count_near(image, (95, 95, 210, 70), (255, 255, 255), 45)
+        self.assertLess(white_pixels, 30, "empty placeholder shape left a visible border")
+
+    def test_rounded_fill_does_not_spill_corners(self):
+        image = self._render_deck(
+            """pageType: content
+elements:
+  - elementId: bg
+    elementType: shape
+    bounds: [0, 0, 960, 540]
+    shapeName: rect
+    fill: {type: solid, color: "#1E1E3C"}
+  - elementId: card
+    elementType: shape
+    bounds: [100, 100, 200, 60]
+    shapeName: roundRect
+    fill: {type: solid, color: "#FFFFFF"}
+"""
+        )
+        width, height = image.size
+        scale_x, scale_y = width / 960.0, height / 540.0
+        for cx, cy in ((101.5, 101.5), (298.5, 101.5), (101.5, 158.5), (298.5, 158.5)):
+            px = image.getpixel((int(cx * scale_x), int(cy * scale_y)))
+            self.assertLess(
+                sum(px),
+                300,
+                f"corner ({cx},{cy}) shows spilled fill instead of background",
+            )
+
+
+class RichTextAlignTests(unittest.TestCase):
+    def _render_deck(self, page_yaml: str):
+        try:
+            MODULE.ensure_pillow()
+        except MODULE.ExportError:
+            self.skipTest("Pillow is not available")
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            pages = root / "pages"
+            pages.mkdir()
+            (root / "deck.pptd").write_text(
+                "version: v2\ntitle: t\nsize: [960, 540]\n"
+                "pages:\n  - pages/01.page\n"
+            )
+            (pages / "01.page").write_text(page_yaml)
+            output = root / "qa"
+            MODULE.export_images(root, output, force=True)
+            from PIL import Image
+
+            return Image.open(output / "pages" / "1.jpeg").convert("RGB")
+
+    def _ink_coords(self, image, region, target, tol=60):
+        width, height = image.size
+        scale_x, scale_y = width / 960.0, height / 540.0
+        x, y, w, h = region
+        xs, ys = [], []
+        for px in range(int(x * scale_x), int((x + w) * scale_x)):
+            for py in range(int(y * scale_y), int((y + h) * scale_y)):
+                r, g, b = image.getpixel((px, py))
+                if abs(r - target[0]) <= tol and abs(g - target[1]) <= tol and abs(b - target[2]) <= tol:
+                    xs.append(px / scale_x)
+                    ys.append(py / scale_y)
+        return xs, ys
+
+    def test_paragraph_center_alignment(self):
+        image = self._render_deck(
+            """pageType: content
+elements:
+  - elementId: bg
+    elementType: shape
+    bounds: [0, 0, 960, 540]
+    shapeName: rect
+    fill: {type: solid, color: "#F8FAFC"}
+  - elementId: line
+    elementType: text
+    bounds: [100, 240, 760, 60]
+    content:
+      text: '<p style="text-align:center"><span style="font-size:30px;color:#C82828">集中</span></p>'
+      align: [left, top]
+      wrap: true
+"""
+        )
+        xs, _ = self._ink_coords(image, (100, 240, 760, 60), (200, 40, 40))
+        self.assertTrue(xs, "text pixels not found")
+        left_gap = min(xs) - 100
+        right_gap = 860 - max(xs)
+        self.assertLess(
+            abs(left_gap - right_gap) / max(left_gap, right_gap),
+            0.25,
+            f"text not centered: left_gap={left_gap:.0f} right_gap={right_gap:.0f}",
+        )
+
+    def test_element_vertical_middle(self):
+        image = self._render_deck(
+            """pageType: content
+elements:
+  - elementId: bg
+    elementType: shape
+    bounds: [0, 0, 960, 540]
+    shapeName: rect
+    fill: {type: solid, color: "#F8FAFC"}
+  - elementId: mid
+    elementType: text
+    bounds: [300, 100, 360, 340]
+    content:
+      text: '<p style="text-align:center"><span style="font-size:20px;color:#C82828">中</span></p>'
+      align: [center, middle]
+      wrap: true
+"""
+        )
+        _, ys = self._ink_coords(image, (300, 100, 360, 340), (200, 40, 40))
+        self.assertTrue(ys, "text pixels not found")
+        center = (min(ys) + max(ys)) / 2
+        self.assertLess(abs(center - 270), 25, f"text not vertically middle: center={center:.0f}")
+
+
 if __name__ == "__main__":
     unittest.main()

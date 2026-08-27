@@ -251,8 +251,13 @@ def _draw_wrapped_text(
         cursor_y += line_height
 
 
-def _draw_fill(draw: Any, fill: Optional[Dict[str, Any]], theme: Dict[str, Any], box: Tuple[float, float, float, float]) -> Optional[Tuple[int, int, int]]:
-    """Return the solid color used, or None (for image fills)."""
+def _draw_fill(draw: Any, fill: Optional[Dict[str, Any]], theme: Dict[str, Any], box: Tuple[float, float, float, float], paint: bool = True) -> Optional[Tuple[int, int, int]]:
+    """Return the solid color used, or None (for image fills).
+
+    With paint=False the solid color is only resolved, not stroked — callers
+    that draw non-rectangular shapes use it so the fill follows the shape
+    instead of spilling out of the box corners.
+    """
     if not isinstance(fill, dict):
         return None
     colors = theme.get("colors") or {}
@@ -273,7 +278,8 @@ def _draw_fill(draw: Any, fill: Optional[Dict[str, Any]], theme: Dict[str, Any],
             draw._image.paste(PILImageModule.blend(region, overlay, resolved[1]), (x0, y0))
             # Return None so callers do not redraw an opaque fill over the blend.
             return None
-        draw.rectangle(box, fill=(color[0], color[1], color[2]))
+        if paint:
+            draw.rectangle(box, fill=(color[0], color[1], color[2]))
         return (color[0], color[1], color[2])
     if kind == "gradient":
         stops = fill.get("stops") or []
@@ -368,14 +374,8 @@ def _draw_rich_text(
     default_font_size = float(style.get("fontSize", 18))
     default_color = resolve_color(style.get("color"), colors) or (0, 0, 0)
     paragraphs = RichTextParser().parse(content.get("text", ""))
-    cursor_y = float(y0)
-    for para in paragraphs:
-        attrs = para.get("attrs", {})
-        runs = para.get("runs") or [{"text": ""}]
-        cursor_y += float(attrs.get("marginTop", 0)) * scale
-        if cursor_y >= y1:
-            break
-        lh_mult = float(attrs.get("lineHeight") or style.get("lineHeight") or 1.25)
+
+    def _para_stream(runs: List[Dict[str, Any]]) -> List[Tuple[str, Any, Tuple[int, int, int]]]:
         stream: List[Tuple[str, Any, Tuple[int, int, int]]] = []
         for rd in runs:
             if rd.get("text") == "\x0b":
@@ -394,9 +394,9 @@ def _draw_rich_text(
             font = _load_font(image_font, max(6, int(fs)), bold)
             for ch in rd.get("text", ""):
                 stream.append((ch, font, color))
-        if not stream:
-            cursor_y += default_font_size * scale * lh_mult
-            continue
+        return stream
+
+    def _para_lines(stream: List[Tuple[str, Any, Tuple[int, int, int]]]) -> List[List[Tuple[str, Any, Tuple[int, int, int]]]]:
         # character-level wrap (CJK-friendly)
         lines: List[List[Tuple[str, Any, Tuple[int, int, int]]]] = [[]]
         for item in stream:
@@ -409,6 +409,46 @@ def _draw_rich_text(
             if lines[-1] and cur_w + ch_w > width:
                 lines.append([])
             lines[-1].append(item)
+        return lines
+
+    # Element-level vertical alignment (content.align: [horizontal, vertical]).
+    el_align = content.get("align")
+    valign = ""
+    if isinstance(el_align, (list, tuple)) and len(el_align) > 1 and el_align[1]:
+        valign = str(el_align[1]).lower()
+
+    cursor_y = float(y0)
+    if valign == "middle":
+        measured = 0.0
+        for para in paragraphs:
+            attrs = para.get("attrs", {})
+            runs = para.get("runs") or [{"text": ""}]
+            measured += float(attrs.get("marginTop", 0)) * scale
+            lh_mult = float(attrs.get("lineHeight") or style.get("lineHeight") or 1.25)
+            stream = _para_stream(runs)
+            if not stream:
+                measured += default_font_size * scale * lh_mult
+                continue
+            for line in _para_lines(stream):
+                if not line:
+                    continue
+                lh = max((f.size for _, f, _ in line if f is not None), default=default_font_size * scale)
+                measured += lh * lh_mult
+        cursor_y += max(0.0, ((y1 - y0) - measured) / 2)
+
+    for para in paragraphs:
+        attrs = para.get("attrs", {})
+        runs = para.get("runs") or [{"text": ""}]
+        cursor_y += float(attrs.get("marginTop", 0)) * scale
+        if cursor_y >= y1:
+            break
+        lh_mult = float(attrs.get("lineHeight") or style.get("lineHeight") or 1.25)
+        halign = str(attrs.get("align") or "").lower()
+        stream = _para_stream(runs)
+        if not stream:
+            cursor_y += default_font_size * scale * lh_mult
+            continue
+        lines = _para_lines(stream)
         for line in lines:
             if not line:
                 continue
@@ -417,6 +457,12 @@ def _draw_rich_text(
             if cursor_y + lh > y1:
                 break
             lx = x0
+            if halign in ("center", "right"):
+                line_w = sum(draw.textlength(ch, font=font) for ch, font, _ in line)
+                if halign == "center":
+                    lx = x0 + (width - line_w) / 2
+                else:
+                    lx = x1 - line_w
             for ch, font, color in line:
                 if font is None:
                     continue
@@ -451,13 +497,19 @@ def _render_element(
                 draw, bounds, str(el["path"]), el["viewBox"], color, alpha
             ):
                 return  # rectangle fallback below when sampling fails
-        fill_color = _draw_fill(draw, el.get("fill"), theme, box)
+        fill_color = _draw_fill(draw, el.get("fill"), theme, box, paint=False)
         border = el.get("border")
         outline = None
         if isinstance(border, dict):
             bc = resolve_color(border.get("color"), colors)
             if bc is not None:
                 outline = bc
+        if fill_color is None and outline is None:
+            # Placeholder shape with no fill and no border: skip. Pillow draws
+            # a 1px white border for rectangle(fill=None, outline=None), which
+            # used to print ghost frames over text and card edges. Gradients
+            # and translucent solids are already painted inside _draw_fill.
+            return
         if shape_name == "roundRect":
             radius = int(min(bounds[2], bounds[3]) * 0.15)
             draw.rounded_rectangle(box, radius=radius, fill=fill_color, outline=outline)
