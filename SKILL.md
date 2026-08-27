@@ -1,6 +1,7 @@
 ---
 name: HXMPPT
 description: Create, edit, replicate, read, and export presentations. For every PPT task, the default deliverables are BOTH (1) a self-contained PPTD project folder containing the .pptd manifest plus pages/media dependencies and (2) a locally generated .pptx with fade slide transitions. PPTD is the editable YAML DSL; PPTX export runs locally through python-pptx (no Kimi public editor, no browser, no Node.js). Follows a draft-first workflow: one round of questions, generate the full draft in one pass, then a MANDATORY human review gate before any final QA or polish — the human judges the direction first, so a wrong direction is caught cheaply. Default house style when the user specifies none: 蒙牛风 mengniu-green-gold-training (deep green + matte gold, corporate training flavor). Use for any presentation, PowerPoint, PPT/PPTX, slide deck, PPTD, infographic, or poster task unless the user explicitly requests another format. Deliver with normal local file/folder links using absolute paths.
+disable-model-invocation: true
 ---
 
 ---
