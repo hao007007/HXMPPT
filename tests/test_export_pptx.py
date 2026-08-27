@@ -2114,3 +2114,34 @@ elements:
 
 if __name__ == "__main__":
     unittest.main()
+
+class NoFillShapeTests(unittest.TestCase):
+    """A pptd shape with fill unset means transparent; the exporter must write
+    an explicit <a:noFill/> so the python-pptx default <p:style> accent1
+    (theme blue) cannot bleed through in PowerPoint."""
+
+    def _make_shape(self):
+        from pptx import Presentation
+        from pptx.util import Emu
+
+        prs = Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        return slide.shapes.add_shape(
+            MODULE.shape_enum("rect"), Emu(0), Emu(0), Emu(100), Emu(100)
+        )
+
+    def test_apply_fill_none_writes_no_fill(self):
+        from pptx.oxml.ns import qn
+
+        shape = self._make_shape()
+        MODULE.apply_fill(shape, None, {})
+        spPr = shape._element.spPr
+        self.assertIsNotNone(spPr.find(qn("a:noFill")))
+
+    def test_apply_fill_dict_still_works(self):
+        from pptx.oxml.ns import qn
+
+        shape = self._make_shape()
+        MODULE.apply_fill(shape, {"type": "solid", "color": "#00594B"}, {})
+        self.assertIsNotNone(shape._element.spPr.find(qn("a:solidFill")))
+        self.assertIsNone(shape._element.spPr.find(qn("a:noFill")))

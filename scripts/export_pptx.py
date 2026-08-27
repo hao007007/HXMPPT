@@ -576,6 +576,12 @@ def _write_gradient_xml(
 
 def apply_fill(shape: Any, fill: Optional[Dict[str, Any]], theme: Dict[str, Any]) -> None:
     if not isinstance(fill, dict):
+        # pptd semantics: no fill = transparent. Write explicit <a:noFill/> so the
+        # shape's <p:style> theme reference (accent1 blue) cannot bleed through.
+        try:
+            shape.fill.background()
+        except Exception:
+            pass
         return
     colors = theme.get("colors") or {}
     kind = fill.get("type")
