@@ -19,6 +19,7 @@ Never mix styles from multiple presets; pick exactly one. When a preset exists i
 ## consulting
 
 - **apricot-white-brief** → `reference/design_system/consulting/apricot-white-brief/design.md`
+- **coppt-navy-strategy**（Co.PPT 麦肯锡深藏青风，源自小红书「Co.PPT」，附 style-samples/ 实拍样本） → `reference/design_system/consulting/coppt-navy-strategy/design.md`
 - **indigo-due-diligence** → `reference/design_system/consulting/indigo-due-diligence/design.md` (source: `reference/design_system/01_strategy/02/en/indigo-due-diligence.md`)
 - **marine-blue-research** → `reference/design_system/consulting/marine-blue-research/design.md`
 - **moss-green-transformation** → `reference/design_system/consulting/moss-green-transformation/design.md` (source: `reference/design_system/01_strategy/05/en/moss-green-transformation.md`)
